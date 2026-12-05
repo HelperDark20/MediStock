@@ -97,7 +97,7 @@ function _fecha(v) {
 // Devuelve null si se puede registrar, o el motivo del rechazo.
 async function _eventoDelEnfermero(client, usuarioId, eventoId, fecha, offline) {
   const r = await client.query(
-    `SELECT e.id, e.nombre, e.estado, e.finalizado_at,
+    `SELECT e.id, e.nombre, e.estado, e.finalizado_at AT TIME ZONE 'UTC' AS finalizado_at,
             EXISTS (SELECT 1 FROM evento_usuarios eu WHERE eu.evento_id = e.id AND eu.usuario_id = $2) AS asignado,
             ${SQL_VENTANA_ABIERTA} AS tardia
      FROM eventos e WHERE e.id = $1 AND e.activo = true`, [eventoId, usuarioId]);

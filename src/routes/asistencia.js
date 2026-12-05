@@ -127,7 +127,7 @@ router.get('/kiosco/datos', verificarKiosco, async (req, res) => {
     const hoy = A.fechaCO(new Date());
     // Eventos EN CURSO (entre "Iniciar" y "Finalizar" evento) con personal cargado
     const ev = await pool.query(
-      `SELECT e.id, e.nombre, e.fecha_inicio::text AS fecha_inicio, e.fecha_fin::text AS fecha_fin, e.iniciado_at,
+      `SELECT e.id, e.nombre, e.fecha_inicio::text AS fecha_inicio, e.fecha_fin::text AS fecha_fin, e.iniciado_at AT TIME ZONE 'UTC' AS iniciado_at,
               u.nombre AS ubicacion_nombre, COALESCE(u.es_temporal, false) AS es_temporal
        FROM eventos e LEFT JOIN ubicaciones u ON u.id = e.ubicacion_id
        WHERE e.activo = true AND e.estado = 'en_curso'
@@ -231,7 +231,10 @@ async function _procesarMarca(m, fecha, desfaseSeg, origen) {
       const persona = await _validarPersona(client, m.evento_id, m.personal_id, m.pin);
       if (persona.error) { await client.query('ROLLBACK'); return { estado: 'error', error: persona.error }; }
       // Solo entre "Iniciar" y "Finalizar" evento (hora en que se marcó)
-      const ev = await client.query('SELECT estado, iniciado_at, finalizado_at FROM eventos WHERE id = $1 AND activo = true', [m.evento_id]);
+      const ev = await client.query(
+        // TIMESTAMP sin zona guardado en UTC: leerlo como UTC (si no, Node lo toma en su hora local)
+        `SELECT estado, iniciado_at AT TIME ZONE 'UTC' AS iniciado_at, finalizado_at AT TIME ZONE 'UTC' AS finalizado_at
+         FROM eventos WHERE id = $1 AND activo = true`, [m.evento_id]);
       const e = ev.rows[0];
       if (!e || !e.iniciado_at || e.estado === 'creado' || fecha.getTime() < new Date(e.iniciado_at).getTime()) {
         await client.query('ROLLBACK'); return { estado: 'error', error: 'El evento aún no había iniciado (se marca desde que el administrador lo inicia)' };
@@ -558,7 +561,7 @@ router.get('/personal', verificarToken, verificarNivel(3), async (req, res) => {
   try {
     await _vencerJornadas(pool);
     const ev = await pool.query(
-      `SELECT e.id, e.nombre, e.estado, e.fecha_inicio::text AS fecha_inicio, e.fecha_fin::text AS fecha_fin, e.finalizado_at
+      `SELECT e.id, e.nombre, e.estado, e.fecha_inicio::text AS fecha_inicio, e.fecha_fin::text AS fecha_fin, e.finalizado_at AT TIME ZONE 'UTC' AS finalizado_at
        FROM eventos e
        WHERE e.activo = true AND EXISTS (SELECT 1 FROM asistencia_personal p WHERE p.evento_id = e.id)
          AND ${eventoId ? 'e.id = $1' : "(e.estado <> 'finalizado' OR e.finalizado_at > NOW() - INTERVAL '30 days')"}

@@ -318,7 +318,7 @@ async function _registrarConsumo(usuario, d) {
     // vía llegan después con la novedad (POST /api/hc/novedad).
     if (d.hc_client_id) {
       const hc = await client.query(
-        `SELECT h.usuario_id, e.estado, e.finalizado_at FROM historias_clinicas h
+        `SELECT h.usuario_id, e.estado, e.finalizado_at AT TIME ZONE 'UTC' AS finalizado_at FROM historias_clinicas h
          JOIN eventos e ON e.id = h.evento_id WHERE h.client_id = $1`, [d.hc_client_id]);
       if (hc.rows.length) {
         const x = hc.rows[0];
