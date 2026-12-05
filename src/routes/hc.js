@@ -1091,7 +1091,7 @@ router.post('/novedad', verificarToken, verificarNivel(2), async (req, res) => {
       return res.json({ duplicado: true, ...h.rows[0] });
     }
     const r = await pool.query(
-      `SELECT h.*, e.estado AS evento_estado, e.finalizado_at FROM historias_clinicas h
+      `SELECT h.*, e.estado AS evento_estado, e.finalizado_at AT TIME ZONE 'UTC' AS finalizado_at FROM historias_clinicas h
        JOIN eventos e ON e.id = h.evento_id WHERE h.client_id = $1`, [hcClientId]);
     const hc = r.rows[0];
     if (!hc) return res.status(404).json({ error: 'La historia clínica no está en el servidor' });
