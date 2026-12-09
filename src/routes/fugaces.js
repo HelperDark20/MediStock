@@ -2,7 +2,8 @@
 // ATENCIÓN DE PACIENTES FUGACES
 // Pacientes que no quieren ir al punto de atención y se atienden donde están.
 // No se les suministran medicamentos ni suturas: solo insumos de botiquines
-// tipo 1 (depósitos "BTQ I-…") asignados al enfermero en el evento.
+// tipo 1 (depósitos "BTQ I-…") asignados al enfermero en el evento. Solo
+// puede registrarlas el enfermero que tiene al menos un BTQ I asignado.
 //
 // El registro es corto: tipo y número de documento, nombre completo, motivo,
 // procedimiento e insumos. Se guarda completo en una sola transacción (el
@@ -91,7 +92,8 @@ function _fecha(v) {
   return !f || isNaN(f.getTime()) || f.getTime() > Date.now() + TOLERANCIA_RELOJ_MS ? new Date() : f;
 }
 
-// El enfermero debe estar en el evento y éste en curso. Sin conexión (al
+// El enfermero debe estar en el evento, tener un botiquín tipo 1 (BTQ I)
+// asignado en él, y el evento estar en curso. Sin conexión (al
 // sincronizar) vale también un evento finalizado si la atención fue antes
 // del cierre, o si el administrador abrió la sincronización tardía.
 // Devuelve null si se puede registrar, o el motivo del rechazo.
@@ -99,11 +101,16 @@ async function _eventoDelEnfermero(client, usuarioId, eventoId, fecha, offline) 
   const r = await client.query(
     `SELECT e.id, e.nombre, e.estado, e.finalizado_at AT TIME ZONE 'UTC' AS finalizado_at,
             EXISTS (SELECT 1 FROM evento_usuarios eu WHERE eu.evento_id = e.id AND eu.usuario_id = $2) AS asignado,
+            ARRAY(SELECT b.nombre FROM evento_usuario_bodegas eub JOIN bodegas b ON b.id = eub.bodega_id
+                  WHERE eub.evento_id = e.id AND eub.usuario_id = $2 AND b.activo = true) AS bodegas,
             ${SQL_VENTANA_ABIERTA} AS tardia
      FROM eventos e WHERE e.id = $1 AND e.activo = true`, [eventoId, usuarioId]);
   if (!r.rows.length) return 'El evento de la atención no existe o fue eliminado';
   const e = r.rows[0];
   if (!e.asignado) return 'No estás asignado a ese evento';
+  if (!(e.bodegas || []).some(esBotiquinTipo1)) {
+    return `No tienes un botiquín tipo 1 (BTQ I) asignado en el evento "${e.nombre}": la atención fugaz no está habilitada`;
+  }
   if (e.estado === 'en_curso') return null;
   if (e.estado !== 'finalizado') return `El evento "${e.nombre}" no está en curso`;
   if (!offline) return `El evento "${e.nombre}" ya finalizó`;

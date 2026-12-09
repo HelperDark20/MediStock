@@ -400,6 +400,7 @@ select.lt-input{ background:#fff url("data:image/svg+xml;utf8,<svg xmlns='http:/
 .lt-nuevas{ overflow:hidden; margin:0 0 14px; }
 .lt-nuevas .lt-btn-nueva{ margin:0; float:left; width:49%; }
 .lt-nuevas .lt-btn-fugaz{ float:right; background:#fff; color:#1A5C8C; box-shadow:inset 0 0 0 2px #2196D3; }
+.lt-nuevas .lt-btn-fugaz[disabled]{ color:#8A8A8A; box-shadow:inset 0 0 0 2px #C9C4B6; opacity:1; }
 .lt-pend.ok{ background:#EAF6EE; color:#1E7B44; }
 .lt-fug-guardar{ margin-top:4px; }
 @media (max-width:520px){

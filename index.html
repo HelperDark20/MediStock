@@ -1052,6 +1052,56 @@
   </div>
 </div>
 
+<!-- MODAL REABRIR EVENTO (finalizado por error) -->
+<div class="modal-overlay" id="modal-reabrir">
+  <div class="modal-sheet" style="max-width:520px">
+    <div class="modal-handle"></div>
+    <div class="modal-title">Reabrir evento</div>
+    <div class="modal-sub">Evento <b id="rea-evento"></b>. Vuelve a quedar <b>en curso</b>: los enfermeros asignados recuperan sus depósitos en la tablet y se pueden registrar consumos, historias clínicas y atenciones fugaces. En Asistencias, quien no marcó turnos vuelve a "Sin marcar". Úsalo solo si el evento se finalizó por error.</div>
+    <div class="form-group" style="margin-bottom:12px">
+      <label for="rea-motivo">Motivo</label>
+      <textarea id="rea-motivo" rows="3" maxlength="500" placeholder="Ej. Se finalizó por error; el evento sigue en operación"></textarea>
+      <div class="sta-error" id="rea-error"></div>
+    </div>
+    <div id="rea-historial"></div>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeModal('modal-reabrir')">Cancelar</button>
+      <button class="btn-confirm" id="rea-confirmar" onclick="reaConfirmar()">Reabrir evento</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL AVISO: lo que se ajustó al reabrir un evento -->
+<div class="modal-overlay" id="modal-reabrir-aviso">
+  <div class="modal-sheet" style="max-width:560px">
+    <div class="modal-handle"></div>
+    <div class="modal-title">Evento reabierto con ajustes</div>
+    <div class="modal-sub">El evento <b id="rea-aviso-evento"></b> ya está en curso, pero mientras estuvo finalizado cambiaron algunas cosas y se ajustó así:</div>
+    <ul class="rea-ajustes" id="rea-aviso-lista"></ul>
+    <div class="modal-actions">
+      <button class="btn-confirm" onclick="closeModal('modal-reabrir-aviso')">Entendido</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL FINALIZAR EVENTO: hay que escribir el nombre para confirmar -->
+<div class="modal-overlay" id="modal-finalizar">
+  <div class="modal-sheet" style="max-width:520px">
+    <div class="modal-handle"></div>
+    <div class="modal-title">Finalizar evento</div>
+    <div class="modal-sub">¿Finalizar el evento <b id="fin-evento"></b>? Los enfermeros asignados perderán acceso a sus depósitos de este evento de inmediato. En Asistencias, el personal cargado que no marcó ningún turno quedará como "No asistió".</div>
+    <div class="form-group" style="margin-bottom:12px">
+      <label for="fin-nombre">Para confirmar, escribe el nombre del evento</label>
+      <input type="text" id="fin-nombre" autocomplete="off" spellcheck="false" oninput="finValidar()" onkeydown="if(event.key==='Enter')finConfirmar()">
+      <div class="sta-error" id="fin-error"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeModal('modal-finalizar')">Cancelar</button>
+      <button class="btn-danger-solid" id="fin-confirmar" onclick="finConfirmar()" disabled>Finalizar evento</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL CONFIRMACIÓN -->
 <div class="modal-overlay" id="modal-confirm">
   <div class="modal-sheet">

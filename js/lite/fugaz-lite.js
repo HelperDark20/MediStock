@@ -103,7 +103,18 @@ var FugazLite = (function(){
   // ══════════════════════════════════════════
   // LISTA (pantalla de inicio de Historias clínicas)
   // ══════════════════════════════════════════
+  // La atención fugaz solo se habilita a quien tiene asignado en el evento
+  // al menos un botiquín tipo 1 (BTQ I). El servidor también lo exige.
+  function habilitada(){ return botiquines().length > 0; }
+  function renderBoton(){
+    var btn = U.$('lt-fug-nueva'), aviso = U.$('lt-fug-sin-btq');
+    var ok = !st.evento || habilitada();
+    if(btn) btn.disabled = !ok;
+    if(aviso) aviso.style.display = ok ? 'none' : 'block';
+  }
+
   function renderLista(){
+    renderBoton();
     var cont = U.$('lt-fug-lista');
     if(!cont || !st.usuario) return;
     var pend = leerPendientes(st.usuario.id), env = leerEnviadas(), html = '';
@@ -156,6 +167,7 @@ var FugazLite = (function(){
   // ══════════════════════════════════════════
   function nueva(){
     if(!st.evento){ U.toast('Elige primero el evento', 'error'); return; }
+    if(!habilitada()){ U.toast('La atención fugaz requiere un botiquín tipo 1 (BTQ I) asignado en este evento', 'error'); return; }
     f = { client_id: U.nuevoClientId(), evento_id: st.evento.id, tipo_doc: '', documento: '', nombre: '', motivo: '', procedimiento: '', insumos: [], error: '' };
     pick = { bodegaId: null, q: '', idx: null, cantidad: '' };
     abrirEditor();
@@ -263,7 +275,7 @@ var FugazLite = (function(){
   function selector(){
     var bs = botiquines();
     if(!bs.length){
-      return '<div class="lt-aviso">No tienes botiquines tipo 1 (BTQ I) asignados en este evento: puedes guardar la atención sin insumos. Si necesitas uno, contacta al administrador.</div>';
+      return '<div class="lt-aviso">No tienes botiquines tipo 1 (BTQ I) asignados en este evento: la atención fugaz no se puede registrar. Contacta al administrador para que te asigne uno.</div>';
     }
     if(f.insumos.length >= MAX_INSUMOS) return '';
     if(bs.length === 1 && !pick.bodegaId) pick.bodegaId = bs[0].id;
