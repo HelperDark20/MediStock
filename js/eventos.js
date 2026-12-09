@@ -182,6 +182,7 @@ function _evpAbrir(evento){
     nombreOriginal: e.nombre || '',
     syncTardia: e.sync_tardia || null,
     syncTardiaHistorial: e.sync_tardia_historial || [],
+    reaperturas: e.reaperturas || [],
     ubicacionOriginal: e.ubicacion_id || null,
     medicosOriginales: personal.filter(p => p.es_medico).map(p => p.id),
     enfermerosOriginales: personal.filter(p => !p.es_medico).map(p => p.id),
@@ -317,13 +318,16 @@ function _evpRenderHead(){
       <button class="evp-btn primario" id="evp-guardar" onclick="evpGuardar()"><img src="img/iconos/crear-evento.svg" alt="">Crear evento</button>`;
   } else if(_evp.estado === 'finalizado'){
     const t = _evp.syncTardia;
-    acciones = t
+    acciones = (t
       ? `<span class="evp-tardia" title="${escHtml('Motivo: ' + t.motivo + ' — habilitada por ' + (t.usuario_nombre || ''))}">Sincronización tardía abierta hasta ${escHtml(_fechaHoraCO(t.hasta))}</span>
          <button class="evp-btn" onclick="evpCerrarSyncTardia()">Cerrar sincronización tardía</button>`
       : `<span class="evp-nota">Evento finalizado: solo lectura</span>
-         <button class="evp-btn" onclick="evpAbrirSyncTardia()" title="Para recibir lo que quedó sin sincronizar en las tablets"><img src="img/iconos/contingencia.svg" alt="">Permitir sincronización tardía</button>`;
+         <button class="evp-btn" onclick="evpAbrirSyncTardia()" title="Para recibir lo que quedó sin sincronizar en las tablets"><img src="img/iconos/contingencia.svg" alt="">Permitir sincronización tardía</button>`) +
+      `<button class="evp-btn" onclick="evpReabrir()" title="Si el evento se finalizó por error: vuelve a quedar en curso"><img src="img/iconos/iniciar-evento.svg" alt="">Reabrir evento</button>`;
   } else {
-    acciones = (_evp.estado === 'creado' ? `<button class="evp-btn peligro" onclick="evpEliminar()"><img src="img/iconos/eliminar.svg" alt="">Eliminar</button>
+    const r = _evp.estado === 'en_curso' && _evp.reaperturas[0];
+    acciones = (r ? `<span class="evp-nota" title="${escHtml('Motivo: ' + r.motivo)}">Reabierto el ${escHtml(_fechaHoraCO(r.created_at))} por ${escHtml(r.usuario_nombre || '')}</span>` : '') +
+      (_evp.estado === 'creado' ? `<button class="evp-btn peligro" onclick="evpEliminar()"><img src="img/iconos/eliminar.svg" alt="">Eliminar</button>
         <button class="evp-btn" onclick="evpIniciar()"${bloqueo}><img src="img/iconos/iniciar-evento.svg" alt="">Iniciar evento</button>`
       : `<button class="evp-btn peligro" onclick="evpFinalizar()"${bloqueo}><img src="img/iconos/finalizar-evento.svg" alt="">Finalizar evento</button>`) +
       `<button class="evp-btn primario" id="evp-guardar" onclick="evpGuardar()"${cambios ? '' : ' disabled'}>${cambios ? 'Guardar cambios' : 'Sin cambios'}</button>`;
@@ -800,15 +804,83 @@ async function iniciarEvento(id){
   } catch(err){ toastError(err.message); }
 }
 
+// Para finalizar hay que escribir el nombre del evento: evita finalizar uno
+// por error (sin distinguir mayúsculas, tildes ni espacios de más)
+let _finEvento = null;
+function _finNorm(s){
+  return String(s || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim().toUpperCase();
+}
 function confirmFinalizarEvento(id, nombre){
-  _evpConfirmar('Finalizar evento', `¿Finalizar el evento "${nombre}"? Los enfermeros asignados perderán acceso a sus depósitos de este evento de inmediato. En Asistencias, el personal cargado que no marcó ningún turno quedará como "No asistió".`, 'Finalizar', async () => {
-    try {
-      await Eventos.finalizar(id);
-      S.eventos = await Eventos.getAll();
-      renderEventos();
-      buildNav();
-      toast('Evento finalizado');
-      if(_evp && _evp.id === id) _evpAbrir(await Eventos.getOne(id));
-    } catch(err){ toastError(err.message); }
-  });
+  _finEvento = { id, nombre };
+  document.getElementById('fin-evento').textContent = nombre;
+  document.getElementById('fin-nombre').value = '';
+  document.getElementById('fin-error').textContent = '';
+  document.getElementById('fin-confirmar').disabled = true;
+  document.getElementById('modal-finalizar').classList.add('open');
+  setTimeout(() => document.getElementById('fin-nombre').focus(), 50);
+}
+function finValidar(){
+  const ok = !!_finEvento && _finNorm(document.getElementById('fin-nombre').value) === _finNorm(_finEvento.nombre);
+  document.getElementById('fin-confirmar').disabled = !ok;
+  return ok;
+}
+async function finConfirmar(){
+  if(!finValidar()) return;
+  const { id } = _finEvento;
+  const btn = document.getElementById('fin-confirmar');
+  btn.disabled = true;
+  try {
+    await Eventos.finalizar(id);
+    closeModal('modal-finalizar');
+    _finEvento = null;
+    S.eventos = await Eventos.getAll();
+    renderEventos();
+    buildNav();
+    toast('Evento finalizado');
+    if(_evp && _evp.id === id) _evpAbrir(await Eventos.getOne(id));
+  } catch(err){
+    document.getElementById('fin-error').textContent = err.message;
+    btn.disabled = false;
+  }
+}
+
+// ── REABRIR (evento finalizado por error) ──
+function evpReabrir(){
+  if(!_evp || _evp.estado !== 'finalizado') return;
+  document.getElementById('rea-evento').textContent = _evp.nombreOriginal;
+  document.getElementById('rea-motivo').value = '';
+  document.getElementById('rea-error').textContent = '';
+  const h = _evp.reaperturas;
+  document.getElementById('rea-historial').innerHTML = h.length
+    ? '<div class="sta-hist-tit">Veces anteriores</div>' + h.slice(0, 5).map(r =>
+        `<div class="sta-hist">${escHtml(_fechaHoraCO(r.created_at))} · ${escHtml(r.usuario_nombre || '')}: ${escHtml(r.motivo)}</div>`).join('')
+    : '';
+  document.getElementById('modal-reabrir').classList.add('open');
+  setTimeout(() => document.getElementById('rea-motivo').focus(), 50);
+}
+
+async function reaConfirmar(){
+  if(!_evp) return;
+  const motivo = document.getElementById('rea-motivo').value.trim();
+  const err = document.getElementById('rea-error');
+  if(motivo.length < 5){ err.textContent = 'Escribe el motivo (mínimo 5 caracteres)'; return; }
+  const btn = document.getElementById('rea-confirmar');
+  btn.disabled = true;
+  try {
+    const id = _evp.id, nombre = _evp.nombreOriginal;
+    const r = await Eventos.reabrir(id, { motivo });
+    closeModal('modal-reabrir');
+    S.eventos = await Eventos.getAll();
+    renderEventos();
+    buildNav();
+    if(r.ajustes && r.ajustes.length){
+      document.getElementById('rea-aviso-evento').textContent = nombre;
+      document.getElementById('rea-aviso-lista').innerHTML = r.ajustes.map(a => `<li>${escHtml(a)}</li>`).join('');
+      document.getElementById('modal-reabrir-aviso').classList.add('open');
+    } else {
+      toast('✓ Evento reabierto: está en curso de nuevo', 'success');
+    }
+    if(_evp && _evp.id === id) _evpAbrir(await Eventos.getOne(id));
+  } catch(e){ err.textContent = e.message; }
+  finally { btn.disabled = false; }
 }

@@ -254,6 +254,8 @@ const Eventos = {
   removeEnfermero: (id, usuarioId) => request('DELETE', `/api/eventos/${id}/enfermeros/${usuarioId}`),
   iniciar: (id) => request('POST', `/api/eventos/${id}/iniciar`),
   finalizar: (id) => request('POST', `/api/eventos/${id}/finalizar`),
+  // Reabrir un evento finalizado por error (motivo obligatorio)
+  reabrir: (id, data) => request('POST', `/api/eventos/${id}/reabrir`, data),
   // Sincronización tardía de un evento finalizado (motivo y horas)
   abrirSyncTardia: (id, data) => request('POST', `/api/eventos/${id}/sync-tardia`, data),
   cerrarSyncTardia: (id) => request('POST', `/api/eventos/${id}/sync-tardia/cerrar`),

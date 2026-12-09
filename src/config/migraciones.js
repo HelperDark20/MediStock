@@ -368,6 +368,21 @@ const MIGRACIONES = [
      cerrada_por TEXT
    )`,
   'CREATE INDEX IF NOT EXISTS evento_sync_tardia_evento_idx ON evento_sync_tardia (evento_id)',
+
+  // Reaperturas de eventos finalizados por error (POST /api/eventos/:id/reabrir):
+  // quién, cuándo, por qué, cuándo se había finalizado y qué se tuvo que
+  // ajustar al reabrir (depósitos quitados, ubicación temporal reactivada…)
+  `CREATE TABLE IF NOT EXISTS evento_reaperturas (
+     id SERIAL PRIMARY KEY,
+     evento_id INTEGER NOT NULL REFERENCES eventos(id),
+     motivo TEXT NOT NULL,
+     finalizado_at TIMESTAMPTZ,
+     ajustes JSONB NOT NULL DEFAULT '[]'::jsonb,
+     usuario_id INTEGER,
+     usuario_nombre TEXT,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+   )`,
+  'CREATE INDEX IF NOT EXISTS evento_reaperturas_evento_idx ON evento_reaperturas (evento_id)',
 ];
 
 // Migraciones de datos que corren una sola vez (quedan anotadas en

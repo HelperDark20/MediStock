@@ -289,8 +289,13 @@ router.get('/:id', verificarToken, verificarNivel(4), async (req, res) => {
       `SELECT id, motivo, hasta, usuario_nombre, created_at, cerrada_at, cerrada_por,
               (cerrada_at IS NULL AND hasta > NOW()) AS abierta
        FROM evento_sync_tardia WHERE evento_id = $1 ORDER BY id DESC`, [evento.id]);
+    // Veces que se reabrió tras finalizarse por error
+    const reaperturas = await pool.query(
+      `SELECT motivo, finalizado_at, ajustes, usuario_nombre, created_at
+       FROM evento_reaperturas WHERE evento_id = $1 ORDER BY id DESC`, [evento.id]);
     res.json({ ...evento, puntos: puntosPorEvento[evento.id] || [], personal: personalPorEvento[evento.id] || [],
-      sync_tardia: tardia.rows.find(t => t.abierta) || null, sync_tardia_historial: tardia.rows });
+      sync_tardia: tardia.rows.find(t => t.abierta) || null, sync_tardia_historial: tardia.rows,
+      reaperturas: reaperturas.rows });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error del servidor' });
@@ -898,6 +903,141 @@ router.post('/:id/finalizar', verificarToken, verificarNivel(4), async (req, res
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+
+// POST /api/eventos/:id/reabrir — nivel 4. Vuelve a poner en curso un
+// evento finalizado por error. body: { motivo }. Queda en el historial
+// (evento_reaperturas) quién lo reabrió, por qué y qué hubo que ajustar.
+//
+// En el tiempo que estuvo finalizado pudieron cambiar cosas. Nada de eso
+// impide reabrir: se ajusta el evento reabierto (nunca otro evento) y se
+// devuelve la lista de ajustes para que el administrador la tenga presente:
+//   - ubicación temporal finalizada → se reactiva y vuelven a ella los
+//     depósitos del evento que estén libres en su sede
+//   - depósito que ya no está en la ubicación del evento (prestado a otra
+//     temporal, o asignado a otro evento abierto y no se pudo traer) o que
+//     fue eliminado → se quita del evento
+//   - enfermero que ahora es médico → se le quitan depósitos y punto
+//   - médico de un punto que ya no es médico activo → el punto queda sin médico
+//   - sincronización tardía abierta → se cierra (el evento vuelve a recibir todo)
+router.post('/:id/reabrir', verificarToken, verificarNivel(4), async (req, res) => {
+  const motivo = texto(req.body && req.body.motivo);
+  if (motivo.length < 5) return res.status(400).json({ error: 'Escribe el motivo (mínimo 5 caracteres)' });
+  if (motivo.length > 500) return res.status(400).json({ error: 'El motivo admite máximo 500 caracteres' });
+  const eventoId = req.params.id;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const evRes = await client.query(
+      `SELECT e.id, e.nombre, e.estado, e.finalizado_at, e.ubicacion_id,
+              u.nombre AS ubicacion_nombre, u.activo AS ubicacion_activa, u.es_temporal, u.finalizada_at AS ubicacion_finalizada_at
+       FROM eventos e LEFT JOIN ubicaciones u ON u.id = e.ubicacion_id
+       WHERE e.id = $1 AND e.activo = true FOR UPDATE OF e`, [eventoId]);
+    if (!evRes.rows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Evento no encontrado' }); }
+    const ev = evRes.rows[0];
+    if (ev.estado !== 'finalizado') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Solo se puede reabrir un evento finalizado' });
+    }
+    const ajustes = [];
+
+    // ── Ubicación ──
+    let reactivada = false;
+    if (ev.ubicacion_id && !ev.ubicacion_activa) {
+      if (!(ev.es_temporal && ev.ubicacion_finalizada_at)) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `La ubicación "${ev.ubicacion_nombre}" del evento fue eliminada: no se puede reabrir` });
+      }
+      // Misma regla que al crear una ubicación: el nombre no puede estar en uso
+      const ocupado = await client.query(
+        `SELECT 1 FROM ubicaciones
+         WHERE UPPER(nombre) = UPPER($1) AND id <> $2 AND NOT (es_temporal AND finalizada_at IS NOT NULL)`,
+        [ev.ubicacion_nombre, ev.ubicacion_id]);
+      if (ocupado.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `No se puede reactivar la ubicación temporal "${ev.ubicacion_nombre}": ya existe otra ubicación con ese nombre. Renómbrala y vuelve a intentar.` });
+      }
+      await client.query('UPDATE ubicaciones SET activo = true, finalizada_at = NULL WHERE id = $1', [ev.ubicacion_id]);
+      reactivada = true;
+      ajustes.push(`Se reactivó la ubicación temporal "${ev.ubicacion_nombre}" (se había finalizado).`);
+    }
+
+    // ── Depósitos asignados en el evento ──
+    const deps = await client.query(
+      `SELECT b.id, b.nombre, b.activo, b.ubicacion_id, b.ubicacion_origen_id,
+              ub.nombre AS ubicacion_nombre, ub.activo AS ubicacion_activa, ub.es_temporal AS ubicacion_temporal,
+              (SELECT e2.nombre FROM evento_usuario_bodegas x JOIN eventos e2 ON e2.id = x.evento_id
+               WHERE x.bodega_id = b.id AND e2.id <> $1 AND e2.activo = true AND e2.estado IN ('creado', 'en_curso')
+               ORDER BY e2.fecha_inicio LIMIT 1) AS otro_evento
+       FROM bodegas b LEFT JOIN ubicaciones ub ON ub.id = b.ubicacion_id
+       WHERE b.id IN (SELECT bodega_id FROM evento_usuario_bodegas WHERE evento_id = $1)
+       ORDER BY b.nombre
+       FOR UPDATE OF b`, [eventoId]);
+    const traidos = [], quitados = [];
+    for (const b of deps.rows) {
+      if (b.activo && b.ubicacion_id === ev.ubicacion_id) continue;
+      let motivoQuitar = null;
+      if (!b.activo) motivoQuitar = 'fue eliminado';
+      else if (reactivada && !b.ubicacion_origen_id && b.ubicacion_activa && !b.ubicacion_temporal) {
+        // Libre en su sede: vuelve prestado a la temporal reactivada, salvo
+        // que esté en otro evento abierto (igual que al prestar depósitos)
+        if (b.otro_evento) motivoQuitar = `está asignado al evento abierto "${b.otro_evento}"`;
+        else {
+          await client.query('UPDATE bodegas SET ubicacion_origen_id = ubicacion_id, ubicacion_id = $1 WHERE id = $2', [ev.ubicacion_id, b.id]);
+          traidos.push(b.nombre);
+          continue;
+        }
+      } else motivoQuitar = `ahora está en la ubicación "${b.ubicacion_nombre || 'sin ubicación'}"`;
+      await client.query('DELETE FROM evento_usuario_bodegas WHERE evento_id = $1 AND bodega_id = $2', [eventoId, b.id]);
+      quitados.push(`${b.nombre} (${motivoQuitar})`);
+    }
+    if (traidos.length) ajustes.push(`Volvieron a "${ev.ubicacion_nombre}" los depósitos: ${traidos.join(', ')}.`);
+    if (quitados.length) ajustes.push(`Se quitaron de este evento los depósitos: ${quitados.join('; ')}. Revisa a qué enfermeros estaban asignados y reasígnales otro si hace falta.`);
+
+    // ── Personal ──
+    // Enfermeros que pasaron a ser médicos: sin depósitos ni punto
+    const ahoraMedicos = await client.query(
+      `SELECT us.id, us.nombre FROM evento_usuarios eu JOIN usuarios us ON us.id = eu.usuario_id
+       WHERE eu.evento_id = $1 AND us.nivel = $2
+         AND (eu.punto_id IS NOT NULL OR EXISTS (SELECT 1 FROM evento_usuario_bodegas x WHERE x.evento_id = $1 AND x.usuario_id = us.id))
+       ORDER BY us.nombre`, [eventoId, NIVEL_MEDICO]);
+    for (const m of ahoraMedicos.rows) {
+      await client.query('DELETE FROM evento_usuario_bodegas WHERE evento_id = $1 AND usuario_id = $2', [eventoId, m.id]);
+      await client.query('UPDATE evento_usuarios SET punto_id = NULL WHERE evento_id = $1 AND usuario_id = $2', [eventoId, m.id]);
+      ajustes.push(`${m.nombre} ahora es médico: se le quitaron los depósitos y el punto de atención en este evento.`);
+    }
+    // Puntos cuyo médico ya no es un médico activo
+    const sinMedico = await client.query(
+      `UPDATE evento_puntos p SET medico_id = NULL
+       FROM usuarios us
+       WHERE p.evento_id = $1 AND p.activo = true AND us.id = p.medico_id AND (us.activo = false OR us.nivel <> $2)
+       RETURNING p.nombre, us.nombre AS medico`, [eventoId, NIVEL_MEDICO]);
+    for (const p of sinMedico.rows) {
+      ajustes.push(`El punto "${p.nombre}" quedó sin médico: ${p.medico} ya no es un médico activo.`);
+    }
+
+    // ── Sincronización tardía: ya no hace falta ──
+    const tardia = await client.query(
+      `UPDATE evento_sync_tardia SET cerrada_at = NOW(), cerrada_por = $2
+       WHERE evento_id = $1 AND cerrada_at IS NULL AND hasta > NOW() RETURNING id`, [eventoId, req.usuario.nombre]);
+    if (tardia.rows.length) ajustes.push('Se cerró la sincronización tardía que estaba abierta: el evento en curso recibe todo.');
+
+    const result = await client.query(
+      `UPDATE eventos SET estado = 'en_curso', finalizado_at = NULL, version = version + 1
+       WHERE id = $1 RETURNING *`, [eventoId]);
+    await client.query(
+      `INSERT INTO evento_reaperturas (evento_id, motivo, finalizado_at, ajustes, usuario_id, usuario_nombre)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [eventoId, motivo, ev.finalizado_at, JSON.stringify(ajustes), req.usuario.id, req.usuario.nombre]);
+    await client.query('COMMIT');
+    res.json({ evento: result.rows[0], ajustes });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error(err);
+    res.status(500).json({ error: 'Error del servidor' });
+  } finally {
+    client.release();
   }
 });
 
