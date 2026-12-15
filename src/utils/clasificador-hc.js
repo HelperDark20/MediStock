@@ -18,7 +18,9 @@
 //
 // Configuración (variables de entorno):
 //   OPENAI_API_KEY   clave de OpenAI (sin ella la clasificación queda pendiente)
-//   OPENAI_MODEL     modelo (por defecto gpt-4o-mini)
+//   OPENAI_MODEL     modelo (por defecto gpt-6.1-terra). OpenAI retira modelos:
+//                    gpt-5-mini se apagó el 11-dic-2026 y gpt-4o-mini se apaga
+//                    el 14-ene-2027 (ver developers.openai.com/api/docs/deprecations)
 //   CLASIFICADOR     'simulado' = sin IA, por palabras clave (laboratorio y pruebas
 //                    automáticas; no gasta créditos)
 const https = require('https');
@@ -26,6 +28,9 @@ const pool = require('../config/db');
 const { DIAGNOSTICOS, PROCEDIMIENTOS, TRIAGE, clave } = require('../data/hc-catalogos');
 
 const MAX_INTENTOS = 5;
+// Errores del proveedor (no de la HC): clave inválida, sin permiso, modelo
+// retirado o inexistente, cuota agotada, red
+const FALLA_PROVEEDOR = /OpenAI (401|403|404|429)|tiempo de espera|ENOTFOUND|ECONN/;
 const VERSION = 'v1';
 
 // ── Catálogos en la base ──
@@ -116,23 +121,52 @@ function _openai(cuerpo) {
   });
 }
 
-async function _clasificarOpenAI(entrada, cat) {
-  const modelo = process.env.OPENAI_MODEL || 'gpt-4o-mini';
-  // Los modelos de razonamiento (gpt-5…, o1/o3/o4…) no aceptan temperature
-  const razonamiento = /^(gpt-5|o\d)/i.test(modelo);
-  const r = await _openai({
+const MODELO_DEFECTO = 'gpt-6.1-terra';
+
+// Respuesta con forma fija (structured outputs): la aceptan gpt-4o-mini en
+// adelante, gpt-5… y gpt-6…
+const ESQUEMA_RESPUESTA = {
+  type: 'json_schema',
+  json_schema: {
+    name: 'clasificacion_hc',
+    strict: true,
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['diagnostico', 'categoria', 'procedimientos', 'triage'],
+      properties: {
+        diagnostico: { type: 'string' },
+        categoria: { type: 'string' },
+        procedimientos: { type: 'array', items: { type: 'string' } },
+        triage: { type: 'string', enum: ['I', 'II', 'III', 'IV', 'V'] }
+      }
+    }
+  }
+};
+
+function _cuerpoOpenAI(modelo, entrada, cat) {
+  // Solo los modelos de chat clásicos (gpt-3.5, gpt-4, gpt-4o, gpt-4.1)
+  // aceptan temperature; los de razonamiento (o1/o3/o4, gpt-5…, gpt-6…) la
+  // rechazan
+  const clasico = /^gpt-(3\.5|4)/i.test(modelo);
+  return {
     model: modelo,
-    ...(razonamiento ? {} : { temperature: 0 }),
-    response_format: { type: 'json_object' },
+    ...(clasico ? { temperature: 0 } : {}),
+    response_format: ESQUEMA_RESPUESTA,
     messages: [
       { role: 'system', content: _promptSistema(cat) },
       { role: 'user', content: JSON.stringify(entrada) }
     ]
-  });
+  };
+}
+
+async function _clasificarOpenAI(entrada, cat) {
+  const modelo = process.env.OPENAI_MODEL || MODELO_DEFECTO;
+  const r = await _openai(_cuerpoOpenAI(modelo, entrada, cat));
   const texto = r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content;
   let j;
   try { j = JSON.parse(texto); } catch (e) { throw new Error('La IA no respondió un JSON válido'); }
-  return { ...j, modelo: r.model || process.env.OPENAI_MODEL || 'gpt-4o-mini' };
+  return { ...j, modelo: r.model || modelo };
 }
 
 // ── Proveedor simulado (laboratorio): palabras clave sobre el catálogo ──
@@ -247,7 +281,7 @@ async function procesarPendientes(max) {
         fallas = true;
         console.error('Clasificación de HC', hc.id, err.message);
         await pool.query('UPDATE historias_clinicas SET clasificacion_error = $2 WHERE id = $1', [hc.id, err.message.slice(0, 300)]);
-        if (/OpenAI (401|429)|tiempo de espera|ENOTFOUND|ECONN/.test(err.message)) break;   // no insistir si el proveedor falla
+        if (FALLA_PROVEEDOR.test(err.message)) break;   // no insistir si el proveedor falla
       }
     }
     // Sin turno libre puede quedar alguna esperando su reintento (fallo hace
@@ -292,12 +326,23 @@ function pronto() {
   _timer = setTimeout(() => { procesarPendientes(20).catch(() => {}); }, 1500);
 }
 
+// HC que agotaron sus intentos por una falla del proveedor (clave, modelo
+// retirado, cuota) y no por la HC misma: al arrancar —cuando se corrigió la
+// configuración y se reinició la app— se vuelven a intentar
+async function _reintentarFallasProveedor() {
+  const r = await pool.query(
+    `UPDATE historias_clinicas SET clasificacion_intentos = 0, clasificada_at = NULL
+     WHERE clasificacion IS NULL AND clasificacion_intentos >= $1 AND clasificacion_error ~ $2`,
+    [MAX_INTENTOS, '^OpenAI (401|403|404|429)']);
+  if (r.rowCount) console.log(`Clasificación de HC: ${r.rowCount} HC vuelven a intentarse (habían fallado por el proveedor)`);
+}
+
 // Al arrancar revisa las pendientes (HC anteriores, fallos); después, cada
 // minuto, solo si quedó alguna por clasificar o reintentar
 function iniciar() {
   if (!proveedor()) { console.log('Clasificación de HC: sin OPENAI_API_KEY, queda pendiente'); return; }
-  console.log(`Clasificación de HC activa (${proveedor()})`);
-  pronto();
+  console.log(`Clasificación de HC activa (${proveedor()}${proveedor() === 'openai' ? ', ' + (process.env.OPENAI_MODEL || MODELO_DEFECTO) : ''})`);
+  _reintentarFallasProveedor().catch(e => console.error('Clasificación de HC:', e.message)).then(pronto);
   setInterval(() => { if (_hayPendientes) procesarPendientes(20).catch(() => {}); }, 60000).unref();
 }
 
