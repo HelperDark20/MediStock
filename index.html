@@ -1052,6 +1052,27 @@
   </div>
 </div>
 
+<!-- MODAL CÓDIGO DE SUPERVISOR (asignar o cambiar) -->
+<div class="modal-overlay" id="modal-codigo-supervisor">
+  <div class="modal-sheet" style="max-width:480px">
+    <div class="modal-handle"></div>
+    <div class="modal-title"><img src="img/iconos/codigo-supervisor.svg" alt="" style="width:30px;height:30px;vertical-align:-8px;margin-right:8px">Código de supervisor</div>
+    <div class="modal-sub">Evento <b id="cod-evento"></b>. El código nuevo reemplaza al anterior y no se puede volver a consultar: anótalo y entrégaselo al supervisor. Una tablet sin conexión sigue aceptando el código anterior hasta que vuelva a cargar con internet.</div>
+    <div class="form-group" style="margin-bottom:12px">
+      <label for="cod-1">Código nuevo (4 a 6 dígitos)</label>
+      <input type="password" id="cod-1" inputmode="numeric" maxlength="6" autocomplete="new-password" oninput="this.value=this.value.replace(/\D/g,'')">
+      <label for="cod-2" style="margin-top:10px">Repite el código</label>
+      <input type="password" id="cod-2" inputmode="numeric" maxlength="6" autocomplete="new-password" oninput="this.value=this.value.replace(/\D/g,'')">
+      <div class="sta-error" id="cod-error"></div>
+    </div>
+    <div id="cod-usos"></div>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeModal('modal-codigo-supervisor')">Cancelar</button>
+      <button class="btn-confirm" id="cod-confirmar" onclick="codConfirmar()">Guardar código</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL REABRIR EVENTO (finalizado por error) -->
 <div class="modal-overlay" id="modal-reabrir">
   <div class="modal-sheet" style="max-width:520px">

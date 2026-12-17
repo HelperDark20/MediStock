@@ -259,5 +259,8 @@ const Eventos = {
   // Sincronización tardía de un evento finalizado (motivo y horas)
   abrirSyncTardia: (id, data) => request('POST', `/api/eventos/${id}/sync-tardia`, data),
   cerrarSyncTardia: (id) => request('POST', `/api/eventos/${id}/sync-tardia/cerrar`),
+  // Código de supervisor: asignar o cambiar (nunca se lee) y su rastro de usos
+  codigoSupervisor: (id, codigo) => request('PUT', `/api/eventos/${id}/codigo-supervisor`, { codigo }),
+  supervisorUsos: (id) => request('GET', `/api/eventos/${id}/supervisor-usos`),
   delete: (id) => request('DELETE', `/api/eventos/${id}`)
 };

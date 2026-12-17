@@ -383,6 +383,37 @@ const MIGRACIONES = [
      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
    )`,
   'CREATE INDEX IF NOT EXISTS evento_reaperturas_evento_idx ON evento_reaperturas (evento_id)',
+
+  // Código de supervisor de cada evento (src/utils/supervisor.js): solo su
+  // hash. En tabla aparte para que no salga en los SELECT e.* de eventos.
+  `CREATE TABLE IF NOT EXISTS evento_supervisor (
+     evento_id INTEGER PRIMARY KEY REFERENCES eventos(id),
+     sal TEXT NOT NULL,
+     hash TEXT NOT NULL,
+     iter INTEGER NOT NULL,
+     version INTEGER NOT NULL DEFAULT 1,
+     actualizado_por INTEGER,
+     actualizado_por_nombre TEXT,
+     actualizado_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+   )`,
+  // Cada vez que la tablet pidió el código (sincronizar, descartar): quién,
+  // cuándo, qué y si estaba bien. Sin datos clínicos. uso_id lo genera la
+  // tablet (lo usado sin red se sube después sin duplicarse).
+  `CREATE TABLE IF NOT EXISTS supervisor_usos (
+     id SERIAL PRIMARY KEY,
+     uso_id TEXT NOT NULL UNIQUE,
+     evento_id INTEGER REFERENCES eventos(id),
+     usuario_id INTEGER,
+     usuario_nombre TEXT,
+     accion TEXT NOT NULL,
+     resultado TEXT NOT NULL,
+     objeto_client_id TEXT,
+     detalle JSONB NOT NULL DEFAULT '{}'::jsonb,
+     offline BOOLEAN NOT NULL DEFAULT false,
+     usado_at TIMESTAMPTZ NOT NULL,
+     registrado_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+   )`,
+  'CREATE INDEX IF NOT EXISTS supervisor_usos_evento_idx ON supervisor_usos (evento_id, usado_at)',
 ];
 
 // Migraciones de datos que corren una sola vez (quedan anotadas en
