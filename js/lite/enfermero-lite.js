@@ -220,6 +220,7 @@
       var err = new Error(msg);
       err.status = x.status;
       err.sinRed = x.status === 0;
+      err.data = data;
       cb(err);
     };
     x.ontimeout = function(){ /* onreadystatechange llega con status 0 */ };
@@ -297,7 +298,7 @@
     if(p.hc) partes.push(plural(p.hc, 'historia clínica sin enviar', 'historias clínicas sin enviar'));
     if(partes.length){
       el.innerHTML = 'En esta tablet hay <strong>' + partes.join(' y ') + '</strong> de ' +
-        escHtml(u.nombre) + '. Debe ingresar con su usuario para terminarlas y pulsar <strong>Sincronizar</strong>.';
+        escHtml(u.nombre) + '. Debe ingresar con su usuario para terminarlas; el supervisor del evento las sincroniza con su código.';
       if(u.cedula && !$('lt-cedula').value) $('lt-cedula').value = u.cedula;
     }
     mostrar('lt-login-pendientes', !!partes.length);
@@ -326,6 +327,7 @@
       guardar(claveUsuario('paquete', id), null);
       guardar(claveUsuario('modo', id), null);
       guardar(claveUsuario('evento', id), null);
+      guardar(claveUsuario('stats', id), null);
     }
     st.usuario = null; st.evento = null; st.offline = false;
     salirSinBorrar('');
@@ -334,20 +336,32 @@
   // Q4 del cliente: no compartir la tablet con consumos sin sincronizar
   function pedirSalir(){
     var p = pendientesTablet(st.usuario.id);
-    if(!p.consumos && !p.hc){ cerrarSesion(); return; }
+    // Una historia clínica, novedad o fugaz a medio hacer no se deja: se
+    // termina o se descarta (con el código del supervisor)
+    var enCurso = HCLite.enCurso(st.usuario.id) + (FugazLite.activa() ? 1 : 0);
+    if(enCurso){
+      modal('Termina la atención antes de salir',
+        'Tienes <strong>' + plural(enCurso, 'atención en curso', 'atenciones en curso') + '</strong> (historia clínica, novedad o atención fugaz).' +
+        '<br><br>Termínala y guárdala, o descártala con el código del supervisor, antes de salir.',
+        [{ texto: 'Entendido', clase: 'primario', accion: function(){ HCLite.mostrarInicio(); FugazLite.mostrarInicio(); renderModo(); } }]);
+      return;
+    }
+    if(!p.consumos && !p.hc && !p.fugaces){ cerrarSesion(); return; }
     var partes = [];
     if(p.consumos) partes.push(plural(p.consumos, 'consumo pendiente', 'consumos pendientes'));
     if(p.hcEnCurso) partes.push(plural(p.hcEnCurso, 'historia clínica en curso', 'historias clínicas en curso'));
     if(p.hcPorEnviar) partes.push(plural(p.hcPorEnviar, 'historia clínica pendiente de envío', 'historias clínicas pendientes de envío'));
+    if(p.fugaces) partes.push(plural(p.fugaces, 'atención fugaz pendiente de envío', 'atenciones fugaces pendientes de envío'));
     var botones = [
       { texto: 'Cancelar' },
       { texto: 'Salir de todos modos', clase: 'peligro', accion: cerrarSesion }
     ];
-    if(p.porSubir) botones.push({ texto: 'Sincronizar ahora', clase: 'primario', accion: sincronizar });
-    modal('Tienes información sin terminar en la tablet',
+    if(p.porSubir) botones.push({ texto: 'Sincronizar (supervisor)', clase: 'primario', accion: pedirSincronizar });
+    modal('Tienes información sin sincronizar en la tablet',
       'Tienes <strong>' + partes.join(', ') + '</strong> en esta tablet.' +
-      '<ul><li><strong>No compartas esta tablet con otro enfermero</strong> hasta terminarlas y sincronizarlas.</li>' +
-      '<li>Si sales, quedan guardadas a tu nombre y tendrás que volver a ingresar con tu usuario para terminarlas.</li></ul>',
+      '<ul><li><strong>Avisa al supervisor del evento</strong> para que la sincronice con su código.</li>' +
+      '<li><strong>No compartas esta tablet con otro enfermero</strong> hasta sincronizarla.</li>' +
+      '<li>Si sales, queda guardada a tu nombre en esta tablet.</li></ul>',
       botones);
   }
 
@@ -401,6 +415,7 @@
         return;
       }
       st.eventos = eventos || [];
+      subirUsos();
       if(!st.avisoVersion){
         st.avisoVersion = true;
         versionVigente(function(alDia){ if(!alDia) pedirActualizar(null); });
@@ -608,13 +623,13 @@
     var nfug = FugazLite.pendientes(st.usuario.id);
     if(nfug && !leerCola(st.usuario.id).length){
       modal('Primero sincroniza', 'Tienes <strong>' + plural(nfug, 'atención fugaz pendiente', 'atenciones fugaces pendientes') + ' por sincronizar</strong>. Sincronízalas antes de volver al modo en línea.',
-        [{ texto: 'Cancelar' }, { texto: 'Sincronizar', clase: 'primario', accion: sincronizar }]);
+        [{ texto: 'Cancelar' }, { texto: 'Sincronizar (supervisor)', clase: 'primario', accion: pedirSincronizar }]);
       return;
     }
     if(leerCola(st.usuario.id).length){
       var ps = HCLite.porSincronizar(st.usuario.id, leerCola(st.usuario.id));
       modal('Primero sincroniza', 'Tienes <strong>' + plural(ps.hc || 1, 'historia clínica pendiente', 'historias clínicas pendientes') + ' por sincronizar</strong>. Sincronízalas antes de volver al modo en línea.',
-        [{ texto: 'Cancelar' }, { texto: 'Sincronizar', clase: 'primario', accion: sincronizar }]);
+        [{ texto: 'Cancelar' }, { texto: 'Sincronizar (supervisor)', clase: 'primario', accion: pedirSincronizar }]);
       return;
     }
     guardar(claveUsuario('modo'), null);
@@ -742,6 +757,8 @@
 
   function terminarSincronizacion(rc, rh, rf){
     st.sincronizando = false;
+    cargarEstadisticas();
+    subirUsos();
     if(!st.offline && !st.eventos.length) pantallaSinEvento();
     renderModo();
     renderHistorial();
@@ -769,8 +786,14 @@
   }
 
   // Sube la cola de consumos. cb({ total, ok, errores, sinRed, sesion, error })
-  function sincronizarConsumos(cb){
+  // soloHC: solo los consumos de esa historia clínica (al enviarla en línea)
+  function sincronizarConsumos(cb, soloHC){
     var cola = leerCola(st.usuario.id);
+    if(soloHC){
+      var deLaHC = [];
+      for(var s0 = 0; s0 < cola.length; s0++) if(cola[s0].hc_client_id === soloHC) deLaHC.push(cola[s0]);
+      cola = deLaHC;
+    }
     var res = { total: cola.length, ok: 0, errores: 0 };
     if(!cola.length){ cb(res); return; }
     var lotes = [];
@@ -913,10 +936,282 @@
       } }]);
   }
 
+  // ══════════════════════════════════════════
+  // CÓDIGO DE SUPERVISOR (por evento; lo asigna el administrador)
+  // Lo pide Sincronizar y descartar una historia clínica o una fugaz.
+  //  - Sincronizar: siempre con el servidor (necesita red de todos modos).
+  //  - Descartar: con red lo valida el servidor; sin red, la tablet compara
+  //    con el hash del paquete (/api/eventos/activos → evento.supervisor) y
+  //    guarda el uso en nb_supaud_U, que sube después (POST /supervisor/usos).
+  //  - 5 códigos incorrectos en 15 minutos bloquean 5 minutos en la tablet
+  //    (el servidor también limita).
+  // ══════════════════════════════════════════
+  var SUP_MAX_FALLOS = 5, SUP_VENTANA_MS = 15 * 60 * 1000, SUP_BLOQUEO_MS = 5 * 60 * 1000;
+  var _sup = null;   // { opts, cb, verificando }
+
+  function supEvento(eventoId){
+    var e = buscarPor(st.eventos || [], 'id', eventoId);
+    if(!e){
+      var p = leerJSON(claveUsuario('paquete'));
+      e = p && p.eventos ? buscarPor(p.eventos, 'id', eventoId) : null;
+    }
+    return e && e.supervisor ? e.supervisor : null;
+  }
+  function fallosSup(){
+    var l = leerJSON(claveUsuario('supfallos')) || [], ahora = new Date().getTime(), out = [];
+    for(var i = 0; i < l.length; i++) if(ahora - l[i] < SUP_VENTANA_MS) out.push(l[i]);
+    return out;
+  }
+  function anotarFalloSup(){
+    var l = fallosSup();
+    l.push(new Date().getTime());
+    guardarJSON(claveUsuario('supfallos'), l);
+  }
+  function supBloqueadoHasta(){
+    var l = fallosSup();
+    if(l.length < SUP_MAX_FALLOS) return 0;
+    var hasta = l[l.length - 1] + SUP_BLOQUEO_MS;
+    return hasta > new Date().getTime() ? hasta : 0;
+  }
+  function avisoBloqueoSup(hasta){
+    modal('Código bloqueado',
+      'Se escribió un código de supervisor incorrecto ' + SUP_MAX_FALLOS + ' veces. Podrás intentarlo de nuevo a las <strong>' + horaCO(new Date(hasta).toISOString()) + '</strong>.',
+      [{ texto: 'Entendido', clase: 'primario' }]);
+  }
+
+  // Rastro de usos validados sin conexión: se suben cuando hay red
+  function anotarUsoLocal(uso){
+    var l = leerJSON(claveUsuario('supaud')) || [];
+    l.push(uso);
+    guardarJSON(claveUsuario('supaud'), l.slice(-300));
+  }
+  function subirUsos(){
+    if(!st.usuario || st.offline || st.subiendoUsos) return;
+    var l = leerJSON(claveUsuario('supaud')) || [];
+    if(!l.length) return;
+    var lote = l.slice(0, 200), idUsuario = st.usuario.id;
+    st.subiendoUsos = true;
+    api('POST', '/api/eventos/supervisor/usos', { usos: lote }, function(err){
+      st.subiendoUsos = false;
+      if(err || !st.usuario || st.usuario.id !== idUsuario) return;
+      var enviados = {}, resto = [], actual = leerJSON(claveUsuario('supaud')) || [];
+      for(var i = 0; i < lote.length; i++) enviados[lote[i].uso_id] = true;
+      for(var j = 0; j < actual.length; j++) if(!enviados[actual[j].uso_id]) resto.push(actual[j]);
+      guardarJSON(claveUsuario('supaud'), resto.length ? resto : null);
+    });
+  }
+
+  // opts: { accion, evento_id, objeto_client_id, detalle, titulo, texto,
+  //         boton, clase, soloEnLinea }. cb() solo si el código es correcto.
+  function pedirCodigo(opts, cb){
+    if(!opts.evento_id){
+      modal('No se puede continuar', 'No se encontró el evento de este registro. Contacta al administrador.', [{ texto: 'Entendido', clase: 'primario' }]);
+      return;
+    }
+    var bl = supBloqueadoHasta();
+    if(bl){ avisoBloqueoSup(bl); return; }
+    cerrarModal();
+    _sup = { opts: opts, cb: cb, verificando: false };
+    $('lt-sup-titulo').textContent = opts.titulo || 'Código de supervisor';
+    $('lt-sup-texto').innerHTML = opts.texto || '';
+    $('lt-sup-codigo').value = '';
+    errorEn('lt-sup-error', '');
+    var b = $('lt-sup-confirmar');
+    b.className = 'lt-btn-sec ' + (opts.clase || 'primario');
+    b.textContent = opts.boton || 'Confirmar';
+    b.disabled = false;
+    $('lt-sup-cancelar').disabled = false;
+    mostrar('lt-sup', true);
+    setTimeout(function(){ try { $('lt-sup-codigo').focus(); } catch(e){} }, 60);
+  }
+  function supCerrar(){
+    _sup = null;
+    $('lt-sup-codigo').value = '';
+    mostrar('lt-sup', false);
+  }
+  function supVerificando(si){
+    _sup.verificando = si;
+    var b = $('lt-sup-confirmar');
+    b.disabled = si;
+    $('lt-sup-cancelar').disabled = si;
+    b.textContent = si ? 'Verificando…' : (_sup.opts.boton || 'Confirmar');
+  }
+  // resultado: ok | incorrecto | sin_codigo | bloqueado | error
+  function supFin(resultado, msg){
+    if(!_sup) return;
+    supVerificando(false);
+    if(resultado === 'ok'){
+      guardarJSON(claveUsuario('supfallos'), null);
+      var cb = _sup.cb;
+      supCerrar();
+      cb();
+      return;
+    }
+    if(resultado === 'incorrecto'){
+      anotarFalloSup();
+      var bl = supBloqueadoHasta();
+      if(bl){ supCerrar(); avisoBloqueoSup(bl); return; }
+      $('lt-sup-codigo').value = '';
+      errorEn('lt-sup-error', 'Código incorrecto. Verifícalo con el supervisor del evento.');
+      try { $('lt-sup-codigo').focus(); } catch(e){}
+      return;
+    }
+    if(resultado === 'bloqueado'){
+      // El servidor ya bloqueó: la tablet también, para no insistir
+      var ahora = new Date().getTime(), lleno = [];
+      for(var b = 0; b < SUP_MAX_FALLOS; b++) lleno.push(ahora);
+      guardarJSON(claveUsuario('supfallos'), lleno);
+    }
+    if(resultado === 'sin_codigo' || resultado === 'bloqueado'){
+      supCerrar();
+      modal(resultado === 'bloqueado' ? 'Código bloqueado' : 'Sin código de supervisor', msg, [{ texto: 'Entendido', clase: 'primario' }]);
+      return;
+    }
+    errorEn('lt-sup-error', msg || 'No se pudo verificar el código');
+  }
+  function supConfirmar(){
+    if(!_sup || _sup.verificando) return;
+    var codigo = soloDigitos($('lt-sup-codigo').value);
+    if(codigo.length < 4 || codigo.length > 6){ errorEn('lt-sup-error', 'Escribe el código de supervisor (4 a 6 dígitos)'); return; }
+    errorEn('lt-sup-error', '');
+    var o = _sup.opts;
+    var uso = { uso_id: 'su' + nuevoClientId(), evento_id: o.evento_id, accion: o.accion,
+                objeto_client_id: o.objeto_client_id || null, detalle: o.detalle || null };
+    supVerificando(true);
+
+    // Sin red: contra el hash del paquete descargado
+    function validarLocal(){
+      var conf = supEvento(o.evento_id);
+      if(!conf){
+        supFin('sin_codigo', 'Esta tablet no tiene el código de supervisor de este evento: se descarga al cargar los eventos con conexión. ' +
+          'Conéctate a internet y vuelve a intentarlo, o pide al administrador que le asigne el código al evento.');
+        return;
+      }
+      // Se cede el turno para que se vea "Verificando…" (el cálculo tarda en un iPad viejo)
+      setTimeout(function(){
+        if(!_sup) return;
+        var ok = Sha256Lite.iterado(codigo, conf.sal, conf.iter) === conf.hash;
+        uso.resultado = ok ? 'ok' : 'fallido';
+        uso.usado_at = new Date().toISOString();
+        anotarUsoLocal(uso);
+        supFin(ok ? 'ok' : 'incorrecto');
+      }, 40);
+    }
+
+    if(st.offline && !o.soloEnLinea){ validarLocal(); return; }
+    api('POST', '/api/eventos/supervisor/autorizar', {
+      evento_id: o.evento_id, accion: o.accion, codigo: codigo, uso_id: uso.uso_id,
+      objeto_client_id: uso.objeto_client_id, detalle: uso.detalle
+    }, function(err){
+      if(!_sup) return;
+      if(!err){ supFin('ok'); return; }
+      var d = err.data || {};
+      if(err.sinRed){
+        if(o.soloEnLinea){ supFin('error', 'Sin conexión con el servidor: para sincronizar se necesita internet. Intenta de nuevo cuando haya señal.'); return; }
+        validarLocal();
+        return;
+      }
+      if(d.codigo_incorrecto){ supFin('incorrecto'); return; }
+      if(d.sin_codigo){ supFin('sin_codigo', escHtml(d.error || 'El evento no tiene código de supervisor: pide al administrador que lo asigne.')); return; }
+      if(err.status === 429){ supFin('bloqueado', escHtml(d.error || err.message)); return; }
+      if(err.status === 401){ supCerrar(); salirSinBorrar(textoSesionVencida()); return; }
+      supFin('error', err.message);
+    });
+  }
+
+  // Botón Sincronizar: lo hace el supervisor con su código
+  function eventoParaCodigo(){
+    if(st.evento) return st.evento.id;
+    var ids = HCLite.eventosPendientes(st.usuario.id).concat(FugazLite.eventosPendientes(st.usuario.id));
+    return ids.length ? ids[0] : null;
+  }
+  function pedirSincronizar(){
+    if(st.sincronizando) return;
+    var cola = leerCola(st.usuario.id), nc = cola.length, nh = HCLite.contar(st.usuario.id).porEnviar, nf = FugazLite.pendientes(st.usuario.id);
+    if(!nc && !nh && !nf){ toast('No hay nada pendiente de sincronizar', 'ok'); return; }
+    var evId = eventoParaCodigo();
+    var ps = HCLite.porSincronizar(st.usuario.id, cola), partes = [];
+    if(ps.hc) partes.push(plural(ps.hc, 'historia clínica', 'historias clínicas'));
+    if(ps.consumosSueltos) partes.push(plural(ps.consumosSueltos, 'consumo', 'consumos'));
+    if(nf) partes.push(plural(nf, 'atención fugaz', 'atenciones fugaces'));
+    pedirCodigo({
+      accion: 'sincronizar', evento_id: evId, soloEnLinea: true,
+      titulo: 'Código de supervisor', boton: 'Sincronizar', clase: 'primario',
+      texto: 'Para <strong>sincronizar</strong> ' + (partes.length ? partes.join(', ') : 'lo pendiente') + ', el supervisor del evento debe escribir su código.',
+      detalle: { hc: nh, fugaces: nf, consumos: nc, modo_offline: !!st.offline }
+    }, function(){ sincronizar(); });
+  }
+
+  // ══════════════════════════════════════════
+  // ESTADÍSTICAS DEL EVENTO (cuadro de arriba)
+  // Sincronizadas = lo que el servidor ya tiene de esta persona en el evento
+  // (GET /api/hc/mis-estadisticas, guardado en nb_stats_U para el modo
+  // offline) unido a lo que la tablet envió después. Pendientes = HC,
+  // fugaces y novedades guardadas en la tablet sin subir.
+  // ══════════════════════════════════════════
+  function cargarEstadisticas(){
+    renderEstadisticas();
+    if(!st.usuario || !st.evento || st.offline) return;
+    var evId = st.evento.id, idUsuario = st.usuario.id;
+    api('GET', '/api/hc/mis-estadisticas?evento_id=' + evId, null, function(err, data){
+      if(err || !data || !st.usuario || st.usuario.id !== idUsuario) return;
+      guardarJSON(claveUsuario('stats'), { evento_id: evId, hc: data.hc || [], fugaces: data.fugaces || [], consultado_at: new Date().toISOString() });
+      renderEstadisticas();
+    });
+  }
+  function tarjetaStat(icono, n, titulo, sub, clase){
+    return '<div class="lt-stat' + (clase ? ' ' + clase : '') + '"><img src="img/iconos/' + icono + '.svg" alt="">' +
+      '<div class="lt-stat-txt"><div class="lt-stat-n">' + n + '</div><div class="lt-stat-t">' + titulo + '</div>' +
+      '<div class="lt-stat-s">' + sub + '</div></div></div>';
+  }
+  function renderEstadisticas(){
+    var el = $('lt-stats');
+    if(!el) return;
+    if(!st.usuario || !st.evento){ el.innerHTML = ''; return; }
+    var evId = st.evento.id, cache = leerJSON(claveUsuario('stats')), en = {}, nHC = 0, nFug = 0, i;
+    function sincronizada(id, fugaz){
+      if(!id || en[id]) return;
+      en[id] = true;
+      if(fugaz) nFug++; else nHC++;
+    }
+    if(cache && cache.evento_id === evId){
+      for(i = 0; i < (cache.hc || []).length; i++) sincronizada(cache.hc[i], false);
+      for(i = 0; i < (cache.fugaces || []).length; i++) sincronizada(cache.fugaces[i], true);
+    }
+    var h = HCLite.estadisticas(evId), f = FugazLite.estadisticas(evId);
+    for(i = 0; i < h.enviadas.length; i++) sincronizada(h.enviadas[i], false);
+    for(i = 0; i < f.enviadas.length; i++) sincronizada(f.enviadas[i], true);
+    var pendPacientes = h.porEnviar.length + f.pendientes.length, nuevas = 0;
+    for(i = 0; i < h.porEnviar.length; i++) if(!en[h.porEnviar[i]]) nuevas++;
+    for(i = 0; i < f.pendientes.length; i++) if(!en[f.pendientes[i]]) nuevas++;
+    var atendidos = nHC + nFug + nuevas;
+    var pend = pendPacientes + h.novedades, otros = h.otrosEventos + f.otrosEventos;
+
+    var subPend;
+    if(pend || otros){
+      var det = [];
+      if(h.porEnviar.length) det.push(plural(h.porEnviar.length, 'HC', 'HC'));
+      if(f.pendientes.length) det.push(plural(f.pendientes.length, 'fugaz', 'fugaces'));
+      if(h.novedades) det.push(plural(h.novedades, 'novedad', 'novedades'));
+      if(otros) det.push('+' + otros + ' de otros eventos');
+      subPend = 'avisa a tu supervisor' + (det.length ? ' · ' + det.join(' · ') : '');
+    } else subPend = 'nada pendiente';
+
+    el.innerHTML =
+      tarjetaStat('pacientes-atendidos', atendidos, 'Pacientes atendidos', escHtml(st.evento.nombre)) +
+      tarjetaStat('hc-sincronizadas', nHC + nFug, 'HC sincronizadas', 'en el servidor' + (nFug ? ' · incluye ' + plural(nFug, 'fugaz', 'fugaces') : '')) +
+      tarjetaStat('hc-pendientes', pend, 'Pendientes por sincronizar', subPend, pend || otros ? 'pend' : '');
+  }
+
   // ── Barra de estado (en línea / offline) ──
   function renderModo(){
     var el = $('lt-modo');
     if(!st.usuario){ el.innerHTML = ''; return; }
+    // Con una atención abierta no se cambia de evento ni se recarga
+    var editando = HCLite.editando() || FugazLite.editando();
+    $('lt-cambiar-evento').style.display = !editando && st.eventos.length > 1 ? '' : 'none';
+    $('lt-actualizar').style.display = !editando && !st.offline ? '' : 'none';
+    renderEstadisticas();
     var cola = leerCola(st.usuario.id);
     var n = cola.length;
     // Lo que se muestra son las historias clínicas con algo por subir (por
@@ -929,7 +1224,7 @@
     var nFug = FugazLite.pendientes(st.usuario.id);
     var total = ps.hc + ps.consumosSueltos + nFug;
     var btnSync = total ? '<button type="button" class="lt-btn-sec primario" data-accion="sincronizar"' + (st.sincronizando ? ' disabled' : '') + '>' +
-      (st.sincronizando ? 'Sincronizando…' : 'Sincronizar (' + total + ')') + '</button>' : '';
+      (st.sincronizando ? 'Sincronizando…' : 'Sincronizar (' + total + ') · supervisor') + '</button>' : '';
     var aviso = viejos ? '<div class="lt-modo-detalle"><strong>Tienes información sin sincronizar desde el ' + fechaHoraCO(masViejo) + '.</strong> Sincroniza apenas tengas conexión.</div>' : '';
     var partes = [];
     if(ps.hc) partes.push(plural(ps.hc, 'historia clínica pendiente', 'historias clínicas pendientes') + ' por sincronizar');
@@ -940,13 +1235,13 @@
       html = '<div class="lt-modo-titulo">● Modo offline</div>' +
         '<div class="lt-modo-detalle">Datos descargados el ' + fechaHoraCO(st.preparadoAt) + ' · ' +
         (partes.length ? '<strong>' + partes.join(' y ') + '</strong>' : 'nada pendiente de sincronizar') + '</div>' +
-        '<div class="lt-modo-detalle">No compartas esta tablet hasta sincronizar.</div>' + aviso +
+        '<div class="lt-modo-detalle">Los registros se guardan en la tablet. Solo el supervisor puede sincronizarlos con su código. No compartas esta tablet hasta sincronizar.</div>' + aviso +
         '<div class="lt-modo-botones">' + btnSync +
         '<button type="button" class="lt-btn-sec" data-accion="en-linea">Volver a en línea</button></div>';
       el.className = 'lt-modo offline' + (viejos ? ' alerta' : '');
     } else {
       html = '<div class="lt-modo-titulo">● En línea</div>' +
-        (partes.length ? '<div class="lt-modo-detalle"><strong>' + partes.join(' y ') + '</strong>: pulsa Sincronizar.</div>' : '') + aviso +
+        (partes.length ? '<div class="lt-modo-detalle"><strong>' + partes.join(' y ') + '</strong>: avisa al supervisor para que los sincronice con su código.</div>' : '') + aviso +
         '<div class="lt-modo-botones">' + btnSync +
         '<button type="button" class="lt-btn-sec" data-accion="pedir-offline">Trabajar offline</button></div>';
       el.className = 'lt-modo online' + (viejos ? ' alerta' : '');
@@ -999,6 +1294,8 @@
     renderHistorial();
     HCLite.mostrarInicio();
     FugazLite.mostrarInicio();
+    renderModo();
+    cargarEstadisticas();
     // Sin bodegas puede diligenciar historias clínicas, pero no registrar consumos
     if(!bodegas.length){
       errorEn('lt-consumo-error', 'No tienes bodegas asignadas en este evento: no puedes registrar consumos. Contacta al administrador.');
@@ -1232,7 +1529,7 @@
     if(ac && typeof ac.status === 'number'){
       on(ac, 'updateready', function(){
         try { ac.swapCache(); } catch(e){}
-        if(!st.item && !HCLite.editando()) window.location.reload();
+        if(!st.item && !HCLite.editando() && !FugazLite.editando()) window.location.reload();
       });
       return;
     }
@@ -1240,7 +1537,7 @@
       var habiaControlador = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.register('/sw-enfermero.js', { scope: '/enfermero' })['catch'](function(){});
       on(navigator.serviceWorker, 'controllerchange', function(){
-        if(habiaControlador && !st.item && !HCLite.editando()) window.location.reload();
+        if(habiaControlador && !st.item && !HCLite.editando() && !FugazLite.editando()) window.location.reload();
       });
     }
   }
@@ -1259,7 +1556,7 @@
     else if(accion === 'offline') entrarOffline();
     else if(accion === 'pedir-offline') pedirOffline();
     else if(accion === 'en-linea') volverEnLinea();
-    else if(accion === 'sincronizar') sincronizar();
+    else if(accion === 'sincronizar') pedirSincronizar();
     else cargarEventos();
   }
 
@@ -1273,7 +1570,11 @@
       // módulo 6
       registrarConsumoHC: registrarConsumoHC, consumoEnCola: consumoEnCola,
       quitarConsumoDeCola: quitarConsumoDeCola, devolverLocal: devolverLocal,
-      sincronizar: sincronizar, fechaHoraCO: fechaHoraCO, semHtml: semHtml
+      fechaHoraCO: fechaHoraCO, semHtml: semHtml,
+      // enviar en línea la HC terminada: solo sus consumos (no pide código)
+      subirConsumosDe: function(hcClientId, cb){ sincronizarConsumos(cb, hcClientId); },
+      pedirCodigo: pedirCodigo, cargarEstadisticas: cargarEstadisticas,
+      fugazActiva: function(){ return FugazLite.activa(); }
     });
     // Atención de pacientes fugaces (js/lite/fugaz-lite.js)
     FugazLite.conectar({
@@ -1283,7 +1584,17 @@
       closestData: closestData, renderModo: renderModo, estado: st,
       descontarLocal: descontarLocal, devolverLocal: devolverLocal, guardarPaquete: guardarPaquete,
       guardarModo: function(v){ guardar(claveUsuario('modo'), v); },
-      sincronizarTodo: function(){ sincronizar(); }
+      sincronizarTodo: function(){ pedirSincronizar(); },
+      pedirCodigo: pedirCodigo, cargarEstadisticas: cargarEstadisticas,
+      hcEnCurso: function(){ return HCLite.enCurso(); },
+      hcEditando: function(){ return HCLite.editando(); }
+    });
+    on($('lt-sup-cancelar'), 'click', function(){ if(_sup && !_sup.verificando) supCerrar(); });
+    on($('lt-sup-confirmar'), 'click', supConfirmar);
+    on($('lt-sup-codigo'), 'keydown', function(e){ if(e.keyCode === 13){ e.preventDefault(); supConfirmar(); } });
+    on($('lt-sup-codigo'), 'input', function(e){
+      var d = soloDigitos(e.target.value).slice(0, 6);
+      if(d !== e.target.value) e.target.value = d;
     });
     on($('lt-login-form'), 'submit', enviarLogin);
     on($('lt-logout'), 'click', function(){ if(st.usuario) pedirSalir(); else cerrarSesion(); });

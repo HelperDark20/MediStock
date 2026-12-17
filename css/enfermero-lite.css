@@ -407,3 +407,36 @@ select.lt-input{ background:#fff url("data:image/svg+xml;utf8,<svg xmlns='http:/
   .lt-nuevas .lt-btn-nueva{ float:none; width:100%; }
   .lt-nuevas .lt-btn-fugaz{ margin-top:10px; }
 }
+
+/* ── Estadísticas del evento (arriba del panel) ── */
+.lt-stats{ display:-webkit-flex; display:flex; margin:0 -5px 12px; }
+.lt-stats:empty{ display:none; }
+.lt-stat{ -webkit-flex:1; flex:1; min-width:0; display:-webkit-flex; display:flex; -webkit-align-items:center; align-items:center;
+  background:#fff; border:1px solid #D8D4C8; border-radius:14px; padding:12px; margin:0 5px; }
+.lt-stat img{ width:46px; height:46px; -webkit-flex-shrink:0; flex-shrink:0; margin-right:12px; }
+.lt-stat-txt{ min-width:0; }
+.lt-stat-n{ font-size:26px; font-weight:800; line-height:1; color:#0E1B33; }
+.lt-stat-t{ font-size:11.5px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:#2B3A55; margin-top:4px; }
+.lt-stat-s{ font-size:11.5px; color:#888; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.lt-stat.pend{ background:#FDF6EC; border-color:#F0C98A; }
+.lt-stat.pend .lt-stat-n{ color:#B26A00; }
+.lt-stat.pend .lt-stat-s{ color:#7A4E08; }
+@media (max-width:640px){
+  .lt-stats{ -webkit-flex-wrap:wrap; flex-wrap:wrap; }
+  .lt-stat{ -webkit-flex:1 1 100%; flex:1 1 100%; margin-bottom:8px; padding:10px 12px; }
+  .lt-stat img{ width:38px; height:38px; }
+}
+
+/* Botón Descartar en la barra del editor (HC y fugaz) */
+.lt-hc-top .lt-hc-titulo{ -webkit-flex:1; flex:1; }
+.lt-hc-top .lt-hc-descartar{ margin-left:10px; }
+.lt-hc-descartar{ display:none; }
+.lt-hc-descartar.on{ display:inline-block; }
+.lt-en-curso{ background:#FDF6EC; border:1px solid #F0C98A; color:#7A4E08; border-radius:12px; padding:10px 12px; font-size:13px; margin-bottom:12px; }
+
+/* ── Código de supervisor ── */
+.lt-sup{ max-width:420px; }
+.lt-sup-cab{ display:-webkit-flex; display:flex; -webkit-align-items:center; align-items:center; margin-bottom:8px; }
+.lt-sup-ico{ width:42px; height:42px; margin-right:12px; -webkit-flex-shrink:0; flex-shrink:0; }
+.lt-sup-cab .lt-modal-titulo{ margin:0; }
+.lt-sup-codigo{ font-size:28px; letter-spacing:.5em; text-align:center; padding-left:.5em; margin-top:14px; height:58px; }

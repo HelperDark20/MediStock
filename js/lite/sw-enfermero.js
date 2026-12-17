@@ -12,11 +12,16 @@ var ARCHIVOS = [
   '/css/enfermero-lite.css',
   '/js/lite/hc-lite.js',
   '/js/lite/fugaz-lite.js',
+  '/js/lite/sha256-lite.js',
   '/js/lite/enfermero-lite.js',
   '/fonts/METHANERSE_Free_Trial.woff2',
   '/fonts/METHANERSE_Free_Trial.woff',
   '/logo.png',
-  '/img/avatares/enfermero.svg'
+  '/img/avatares/enfermero.svg',
+  '/img/iconos/pacientes-atendidos.svg',
+  '/img/iconos/hc-sincronizadas.svg',
+  '/img/iconos/hc-pendientes.svg',
+  '/img/iconos/codigo-supervisor.svg'
 ];
 
 self.addEventListener('install', function(e){

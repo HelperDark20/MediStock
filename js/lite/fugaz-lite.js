@@ -22,6 +22,9 @@
    Datos en el dispositivo (U = id del usuario):
      nb_fug_U     atenciones guardadas sin conexión (por enviar)
      nb_fugenv_U  resumen de las enviadas (nombre y hora) por evento
+     nb_fugact_U  la atención abierta en el formulario (una a la vez: no se
+                  sale sin guardarla o descartarla con el código del
+                  supervisor; si se cierra Safari, se retoma al volver)
    ══════════════════════════════════════════ */
 var FugazLite = (function(){
   'use strict';
@@ -80,6 +83,19 @@ var FugazLite = (function(){
   function guardarPendientes(lista){ return U.guardarJSON(U.claveUsuario('fug'), lista); }
   function leerEnviadas(){ return U.leerJSON(U.claveUsuario('fugenv')) || []; }
   function guardarEnviadas(lista){ U.guardarJSON(U.claveUsuario('fugenv'), lista); }
+  // Atención abierta (no las que se están corrigiendo: esas ya están guardadas)
+  function guardarActiva(){
+    if(f && !f.corrigiendo){
+      var copia = {}, k;
+      for(k in f) if(f.hasOwnProperty(k) && k !== 'enviando') copia[k] = f[k];
+      U.guardarJSON(U.claveUsuario('fugact'), copia);
+    }
+  }
+  function leerActiva(){ return U.leerJSON(U.claveUsuario('fugact')); }
+  function borrarActiva(){ U.guardarJSON(U.claveUsuario('fugact'), null); }
+  function esVacia(a){
+    return !a || (!txt(a.documento) && !txt(a.nombre) && !txt(a.motivo) && !txt(a.procedimiento) && !(a.insumos || []).length);
+  }
 
   function botiquines(){
     var b = (st.evento && st.evento.bodegas) || [], out = [];
@@ -168,9 +184,30 @@ var FugazLite = (function(){
   function nueva(){
     if(!st.evento){ U.toast('Elige primero el evento', 'error'); return; }
     if(!habilitada()){ U.toast('La atención fugaz requiere un botiquín tipo 1 (BTQ I) asignado en este evento', 'error'); return; }
+    var nCurso = U.hcEnCurso ? U.hcEnCurso() : 0;
+    if(nCurso){
+      U.modal('Termina la atención en curso',
+        'Solo se puede diligenciar <strong>una atención a la vez</strong>. Tienes ' + (nCurso === 1 ? 'una historia clínica o novedad en curso' : '<strong>' + nCurso + ' atenciones en curso</strong>') +
+        ': termínala o descártala con el código del supervisor antes de registrar una atención fugaz.',
+        [{ texto: 'Entendido', clase: 'primario' }]);
+      return;
+    }
     f = { client_id: U.nuevoClientId(), evento_id: st.evento.id, tipo_doc: '', documento: '', nombre: '', motivo: '', procedimiento: '', insumos: [], error: '' };
     pick = { bodegaId: null, q: '', idx: null, cantidad: '' };
+    guardarActiva();
     abrirEditor();
+  }
+
+  // Retoma la atención que quedó abierta (Safari cerrado, sesión vencida…)
+  function reanudar(){
+    if(f || (U.hcEditando && U.hcEditando())) return false;
+    var a = leerActiva();
+    if(!a) return false;
+    f = a;
+    f.enviando = false;
+    pick = { bodegaId: null, q: '', idx: null, cantidad: '' };
+    abrirEditor();
+    return true;
   }
 
   // Una pendiente que el servidor rechazó: se corrige y se vuelve a enviar
@@ -191,23 +228,47 @@ var FugazLite = (function(){
     U.mostrar('lt-hc-editor', false);
     U.mostrar('lt-fug-editor', true);
     render();
+    U.renderModo();
     window.scrollTo(0, 0);
   }
 
   function cerrar(){
+    if(f && !f.corrigiendo) borrarActiva();
     f = null; pick = null;
     U.mostrar('lt-fug-editor', false);
     U.mostrar('lt-hc-inicio', true);
     renderLista();
+    U.renderModo();
   }
 
+  // Volver: solo sin datos escritos (o corrigiendo una ya guardada, que
+  // sigue en la tablet). Con datos, se guarda o se descarta con el código.
+  function puedeSalir(){ return !f || f.corrigiendo || esVacia(f); }
   function pedirCerrar(){
-    if(f && (txt(f.documento) || txt(f.nombre) || txt(f.motivo) || txt(f.procedimiento) || f.insumos.length) && !f.corrigiendo){
-      U.modal('Salir sin guardar', '¿Salir de la atención fugaz sin guardarla? Se pierde lo que escribiste.',
-        [{ texto: 'Seguir aquí' }, { texto: 'Salir sin guardar', clase: 'peligro', accion: cerrar }]);
-      return;
-    }
-    cerrar();
+    if(puedeSalir()) cerrar();
+  }
+  function renderBarra(){
+    var v = U.$('lt-fug-volver'), d = U.$('lt-fug-descartar');
+    if(!v || !d || !f) return;
+    var sale = puedeSalir();
+    v.style.display = sale ? '' : 'none';
+    v.textContent = f.corrigiendo ? '‹ Volver' : 'Cancelar';
+    d.className = 'lt-btn-sec peligro lt-hc-descartar' + (sale ? '' : ' on');
+  }
+  // Descartar la atención abierta (aún no se registró nada en el inventario)
+  function pedirDescartarAbierta(){
+    if(!f) return;
+    if(puedeSalir()){ cerrar(); return; }
+    var a = f;
+    U.pedirCodigo({
+      accion: 'descartar_fugaz', evento_id: a.evento_id, objeto_client_id: a.client_id,
+      titulo: 'Descartar atención fugaz', boton: 'Descartar', clase: 'peligro',
+      detalle: { insumos: (a.insumos || []).length, origen: 'formulario' },
+      texto: 'La atención fugaz' + (txt(a.nombre) ? ' de <strong>' + U.escHtml(mayus(a.nombre)) + '</strong>' : '') +
+        ' no se guarda y lo escrito se pierde.<br><br>Requiere el código del supervisor del evento.'
+    }, function(){
+      if(f && f.client_id === a.client_id){ cerrar(); U.toast('Atención fugaz descartada'); }
+    });
   }
 
   function campoTexto(clave, etiqueta, opts){
@@ -248,10 +309,12 @@ var FugazLite = (function(){
       '<button type="button" class="lt-btn lt-fug-guardar" data-fug="guardar"' + (f.enviando ? ' disabled' : '') + '>' +
         (f.enviando ? 'Guardando…' : 'Guardar atención fugaz') + '</button>';
     cont.innerHTML = html;
+    renderBarra();
   }
 
   function redibujar(){
     var y = window.pageYOffset || 0;
+    guardarActiva();
     render();
     window.scrollTo(0, y);
   }
@@ -386,7 +449,15 @@ var FugazLite = (function(){
     // el administrador abrió la sincronización tardía)
     if(f.corrigiendo){
       var enLinea = !st.offline;
-      if(encolar(a) && enLinea) U.sincronizarTodo();
+      if(encolar(a) && enLinea){
+        sincronizar(function(r){
+          renderLista();
+          U.renderModo();
+          if(r.enviadas) U.toast('✓ Atención fugaz corregida y enviada', 'ok');
+          else if(r.errores) U.toast('El servidor la volvió a rechazar: ' + (r.motivos[0] || 'revisa el motivo'), 'error');
+          else if(r.sinRed) U.toast('Sin conexión: quedó en la tablet; el supervisor la sincronizará con su código', 'error');
+        }, null, a.client_id);
+      }
       return;
     }
     if(st.offline){ encolar(a); return; }
@@ -453,12 +524,20 @@ var FugazLite = (function(){
   }
 
   function pedirDescartar(clientId){
-    U.modal('Descartar atención fugaz', '¿Descartar esta atención? Se borra de la tablet y no se registra.',
-      [{ texto: 'Cancelar' }, { texto: 'Descartar', clase: 'peligro', accion: function(){
-        quitarPendiente(clientId, true);
-        renderLista();
-        U.renderModo();
-      } }]);
+    var pend = leerPendientes(st.usuario.id), a = null;
+    for(var i = 0; i < pend.length; i++) if(pend[i].client_id === clientId) a = pend[i];
+    if(!a) return;
+    U.pedirCodigo({
+      accion: 'descartar_fugaz', evento_id: a.evento_id, objeto_client_id: clientId,
+      titulo: 'Descartar atención fugaz', boton: 'Descartar', clase: 'peligro',
+      detalle: { insumos: (a.insumos || []).length, rechazada: !!a.error, origen: 'pendiente' },
+      texto: 'La atención fugaz de <strong>' + U.escHtml(a.nombre) + '</strong> se borra de la tablet y no se registra.<br><br>Requiere el código del supervisor del evento.'
+    }, function(){
+      quitarPendiente(clientId, true);
+      renderLista();
+      U.renderModo();
+      U.toast('Atención fugaz descartada');
+    });
   }
 
   // ══════════════════════════════════════════
@@ -468,10 +547,12 @@ var FugazLite = (function(){
   // Envía también las marcadas "Revisar" (el motivo pudo resolverse, p. ej.
   // sincronización tardía abierta). intentados: client_id ya enviados en
   // esta pasada, para no repetirlos al seguir con el siguiente lote.
-  function sincronizar(cb, intentados){
+  // soloId: solo esa atención (la corregida en línea, sin código)
+  function sincronizar(cb, intentados, soloId){
     intentados = intentados || {};
     var pend = leerPendientes(st.usuario.id), envio = [], res = { total: 0, enviadas: 0, errores: 0, motivos: [] };
     for(var i = 0; i < pend.length && envio.length < LOTE; i++){
+      if(soloId && pend[i].client_id !== soloId) continue;
       if(intentados[pend[i].client_id]) continue;
       intentados[pend[i].client_id] = true;
       envio.push(paraEnviar(pend[i]));
@@ -505,7 +586,7 @@ var FugazLite = (function(){
       // Quedan más sin intentar (lotes de LOTE): seguir
       var quedan = 0;
       for(var z = 0; z < resto.length; z++) if(!intentados[resto[z].client_id]) quedan++;
-      if(quedan){
+      if(quedan && !soloId){
         sincronizar(function(r2){
           res.total += r2.total; res.enviadas += r2.enviadas; res.errores += r2.errores;
           for(var m = 0; m < r2.motivos.length; m++) if(res.motivos.indexOf(r2.motivos[m]) < 0) res.motivos.push(r2.motivos[m]);
@@ -528,6 +609,7 @@ var FugazLite = (function(){
     else if(a === 'corregir') corregir(b.getAttribute('data-id'));
     else if(a === 'reintentar') U.sincronizarTodo();
     else if(a === 'descartar') pedirDescartar(b.getAttribute('data-id'));
+    else if(a === 'descartar-abierta') pedirDescartarAbierta();
     if(!f) return;
     if(a === 'tipo'){ f.tipo_doc = b.getAttribute('data-v'); redibujar(); }
     else if(a === 'botiquin'){ pick.bodegaId = parseInt(b.getAttribute('data-id'), 10); pick.idx = null; pick.q = ''; redibujar(); }
@@ -547,6 +629,8 @@ var FugazLite = (function(){
     var v = el.value;
     if(c === 'documento' && !TIPOS_ALFANUM[f.tipo_doc]){ var dg = digitos(v); if(dg !== v) el.value = dg; v = dg; }
     f[c] = v;
+    guardarActiva();
+    renderBarra();
   }
 
   function conectarEventos(){
@@ -565,8 +649,22 @@ var FugazLite = (function(){
       st = utilidades.estado;
       conectarEventos();
     },
-    mostrarInicio: function(){ if(!f) renderLista(); },
+    mostrarInicio: function(){ if(!f && !reanudar()) renderLista(); },
     editando: function(){ return !!f; },
+    // Hay una atención fugaz abierta o guardada a medio hacer
+    activa: function(){ return !!(f && !f.corrigiendo) || !!(st && st.usuario && leerActiva()); },
+    eventosPendientes: function(idUsuario){
+      var p = leerPendientes(idUsuario), out = [];
+      for(var i = 0; i < p.length; i++) if(p[i].evento_id) out.push(p[i].evento_id);
+      return out;
+    },
+    // Para el cuadro de estadísticas del evento
+    estadisticas: function(evId){
+      var r = { enviadas: [], pendientes: [], otrosEventos: 0 }, env = leerEnviadas(), p = leerPendientes(st.usuario.id), i;
+      for(i = 0; i < env.length; i++) if(env[i].evento_id === evId) r.enviadas.push(env[i].client_id);
+      for(i = 0; i < p.length; i++){ if(p[i].evento_id === evId) r.pendientes.push(p[i].client_id); else r.otrosEventos++; }
+      return r;
+    },
     // Pendientes de envío del usuario (para "Sincronizar (n)" y al salir)
     pendientes: function(idUsuario){ return leerPendientes(idUsuario).length; },
     // De esas, las que el servidor rechazó ("Revisar")
@@ -576,7 +674,8 @@ var FugazLite = (function(){
       return n;
     },
     sincronizar: sincronizar,
-    salir: function(){ f = null; pick = null; U.mostrar('lt-fug-editor', false); },
+    // Al cerrar sesión: la atención abierta queda guardada (nb_fugact_U)
+    salir: function(){ guardarActiva(); f = null; pick = null; U.mostrar('lt-fug-editor', false); },
     // Para las pruebas
     esBotiquinTipo1: esBotiquinTipo1, insumoPermitido: insumoPermitido
   };
