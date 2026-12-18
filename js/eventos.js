@@ -81,6 +81,7 @@ function renderEventos(){
         <div style="font-size:12px;color:#888;margin-bottom:10px">
           <img class="evt-mini-ico" src="img/iconos/${puntero}.svg" alt="">${escHtml(e.ubicacion_nombre||'—')}
         </div>
+        ${currentRole === 4 && e.estado !== 'finalizado' && e.tiene_codigo_supervisor === false ? '<div class="evt-sin-codigo"><img src="img/iconos/codigo-supervisor.svg" alt="">Sin código de supervisor</div>' : ''}
         <div style="margin-bottom:8px">${personalHTML}</div>
         <div style="font-size:11px;color:#aaa;font-family:var(--font-mono)">
           <img class="evt-mini-ico" src="img/iconos/mes.svg" alt="">
@@ -183,6 +184,7 @@ function _evpAbrir(evento){
     syncTardia: e.sync_tardia || null,
     syncTardiaHistorial: e.sync_tardia_historial || [],
     reaperturas: e.reaperturas || [],
+    codigoSupervisor: e.codigo_supervisor || null,
     ubicacionOriginal: e.ubicacion_id || null,
     medicosOriginales: personal.filter(p => p.es_medico).map(p => p.id),
     enfermerosOriginales: personal.filter(p => !p.es_medico).map(p => p.id),
@@ -217,6 +219,7 @@ function _evpAbrir(evento){
               <input type="text" id="evp-hora-fin" class="evt-hora" placeholder="Ej. 02:00 o 2:00 am" maxlength="9" autocomplete="off" oninput="evtHoraEscribir('evp-hora-fin')" onblur="evtHoraEscribir('evp-hora-fin', true)"${ro}>
               <div class="evt-hora-ayuda" id="evp-hora-fin-ayuda"></div></div>
             <div class="form-group fg-full"><span class="hint">Las horas aplican a todos los días del evento (si la final es menor, pasa la medianoche). Se usan en el reporte de atenciones: antes (PRE), durante (IN) o después (POST).</span></div>
+            ${_evpHtmlCodigo(e)}
             <div class="form-group fg-full"><label>Ubicación del evento</label>
               <select id="evp-ubicacion" onchange="evpUbicacionCambio()"${ro}>
                 <option value="">Seleccionar ubicación…</option>
@@ -668,10 +671,17 @@ function _evpPayload(){
   const horas = _evtHorasDe('evp');
   if(horas.error) return horas;
   if(!d.ubicacion_id) return { error: 'Selecciona la ubicación del evento' };
+  let codigo_supervisor;
+  if(!_evp.id){
+    codigo_supervisor = (document.getElementById('evp-codigo') || {}).value || '';
+    const errCod = validarCodigoSupervisor(codigo_supervisor, (document.getElementById('evp-codigo2') || {}).value || '');
+    if(errCod) return { error: errCod };
+  }
   const sin = _evp.enfermeros.filter(x => !x.punto);
   if(sin.length) return { error: `Asigna un punto de atención a: ${sin.map(x => x.nombre).join(', ')}` };
   return {
     ...d, ...horas,
+    ...(codigo_supervisor ? { codigo_supervisor } : {}),
     puntos: _evp.puntos.map(p => ({ id: p.id, clave: p.clave, nombre: p.nombre, medico_id: p.medico_id })),
     medicos: _evp.medicos.map(m => m.id),
     enfermeros: _evp.enfermeros.map(x => ({ usuario_id: x.id, punto: x.punto, bodega_ids: x.bodegas }))
@@ -744,6 +754,78 @@ function _fechaHoraCO(f){
   const d = new Date(f);
   if(isNaN(d.getTime())) return '';
   return d.toLocaleString('es-CO', { timeZone: 'America/Bogota', day: '2-digit', month: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+// ── CÓDIGO DE SUPERVISOR ──
+// Lo pide la tablet de enfermería para Sincronizar y para descartar una HC o
+// fugaz. Se escribe al crear el evento; después solo se puede reemplazar
+// (el servidor guarda el hash: nadie lo puede volver a ver).
+function validarCodigoSupervisor(c, repetido){
+  c = String(c || '').trim();
+  if(!/^\d{4,6}$/.test(c)) return 'El código de supervisor debe tener de 4 a 6 dígitos';
+  if(/^(\d)\1+$/.test(c)) return 'El código no puede ser el mismo dígito repetido';
+  if('01234567890'.indexOf(c) >= 0 || '09876543210'.indexOf(c) >= 0) return 'El código no puede ser una secuencia (como 1234)';
+  if(String(repetido || '').trim() !== c) return 'Los dos códigos de supervisor no coinciden';
+  return null;
+}
+const _soloDigitos = 'this.value=this.value.replace(/\\D/g,\'\')';
+
+function _evpHtmlCodigo(e){
+  const ayuda = 'Se lo das al supervisor del evento: la tablet lo pide para sincronizar lo pendiente y para descartar una historia clínica o una fugaz.';
+  if(!e.id){
+    return `<div class="form-group"><label>Código de supervisor</label>
+        <input type="password" id="evp-codigo" inputmode="numeric" maxlength="6" autocomplete="new-password" placeholder="4 a 6 dígitos" oninput="${_soloDigitos}"></div>
+      <div class="form-group"><label>Repite el código</label>
+        <input type="password" id="evp-codigo2" inputmode="numeric" maxlength="6" autocomplete="new-password" placeholder="Igual al anterior" oninput="${_soloDigitos}"></div>
+      <div class="form-group fg-full"><span class="hint">${ayuda} Usa 6 dígitos y evita secuencias como 1234.</span></div>`;
+  }
+  const c = e.codigo_supervisor;
+  return `<div class="form-group fg-full"><label>Código de supervisor</label>
+      <div class="evp-codigo ${c ? '' : 'falta'}">
+        <img src="img/iconos/codigo-supervisor.svg" alt="">
+        <div class="evp-codigo-txt">${c
+          ? `<b>Asignado</b><span>Cambiado el ${escHtml(_fechaHoraCO(c.actualizado_at))}${c.actualizado_por ? ' por ' + escHtml(c.actualizado_por) : ''}</span>`
+          : `<b>Sin código</b><span>Las tablets no podrán sincronizar ni descartar en este evento hasta que lo asignes.</span>`}</div>
+        <button type="button" class="evp-btn" onclick="evpAbrirCodigo()">${c ? 'Cambiar código' : 'Asignar código'}</button>
+      </div>
+      <span class="hint">${ayuda}</span></div>`;
+}
+
+async function evpAbrirCodigo(){
+  if(!_evp || !_evp.id) return;
+  document.getElementById('cod-evento').textContent = _evp.nombreOriginal;
+  ['cod-1', 'cod-2'].forEach(id => { document.getElementById(id).value = ''; });
+  document.getElementById('cod-error').textContent = '';
+  document.getElementById('cod-usos').innerHTML = '';
+  document.getElementById('modal-codigo-supervisor').classList.add('open');
+  setTimeout(() => document.getElementById('cod-1').focus(), 50);
+  try {
+    const usos = await Eventos.supervisorUsos(_evp.id);
+    const nombre = { sincronizar: 'Sincronizar', descartar_hc: 'Descartar HC', descartar_fugaz: 'Descartar fugaz', descartar_novedad: 'Descartar novedad' };
+    document.getElementById('cod-usos').innerHTML = usos.length
+      ? '<div class="sta-hist-tit">Últimos usos del código</div>' + usos.slice(0, 8).map(u =>
+          `<div class="sta-hist">${escHtml(_fechaHoraCO(u.usado_at))} · ${escHtml(u.usuario_nombre || '')} · ${escHtml(nombre[u.accion] || u.accion)}` +
+          `${u.resultado === 'ok' ? '' : ' · <b style="color:var(--red)">código incorrecto</b>'}${u.offline ? ' · sin conexión' : ''}</div>`).join('')
+      : '';
+  } catch(e){ /* el rastro es informativo */ }
+}
+
+async function codConfirmar(){
+  const c1 = document.getElementById('cod-1').value, c2 = document.getElementById('cod-2').value;
+  const err = document.getElementById('cod-error');
+  const e = validarCodigoSupervisor(c1, c2);
+  if(e){ err.textContent = e; return; }
+  const btn = document.getElementById('cod-confirmar');
+  btn.disabled = true;
+  try {
+    const id = _evp.id;
+    await Eventos.codigoSupervisor(id, c1);
+    closeModal('modal-codigo-supervisor');
+    toast('✓ Código de supervisor guardado. Las tablets lo toman al cargar con conexión.', 'success');
+    S.eventos = await Eventos.getAll(); renderEventos();
+    if(_evp && _evp.id === id) _evpAbrir(await Eventos.getOne(id));
+  } catch(ex){ err.textContent = ex.message; }
+  finally { btn.disabled = false; }
 }
 
 function evpAbrirSyncTardia(){

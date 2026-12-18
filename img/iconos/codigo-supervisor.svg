@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <defs>
+    <linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F6F9FE"/><stop offset="1" stop-color="#D3E0F3"/></linearGradient>
+    <linearGradient id="d" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5A76A6"/><stop offset="1" stop-color="#3E557C"/></linearGradient>
+    <linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3F95CF"/><stop offset="1" stop-color="#1F6FA6"/></linearGradient>
+  </defs>
+  <!-- candado -->
+  <path d="M24 40V28a18 18 0 0 1 36 0v12" fill="none" stroke="url(#d)" stroke-width="8" stroke-linecap="round"/>
+  <rect x="10" y="38" width="64" height="48" rx="11" fill="url(#p)" stroke="#3E557C" stroke-width="4.5"/>
+  <!-- teclado numérico -->
+  <g fill="#7F9BCB">
+    <circle cx="27" cy="52" r="4"/><circle cx="42" cy="52" r="4"/><circle cx="57" cy="52" r="4"/>
+    <circle cx="27" cy="66" r="4"/><circle cx="42" cy="66" r="4"/>
+  </g>
+  <!-- supervisor: insignia con check -->
+  <circle cx="72" cy="70" r="19" fill="url(#b)" stroke="#FFFFFF" stroke-width="4.5"/>
+  <rect x="64" y="60" width="16" height="20" rx="3" fill="#FFFFFF"/>
+  <path d="M67.5 70.5l3 3 5.5-6.5" fill="none" stroke="#1F6FA6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

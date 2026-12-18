@@ -271,6 +271,30 @@ router.post('/enviar', verificarToken, verificarNivel(2), async (req, res) => {
   }
 });
 
+// GET /api/hc/mis-estadisticas?evento_id=N — nivel 2. Lo que el servidor ya
+// tiene de quien consulta en ese evento: client_id de sus historias clínicas
+// y de sus atenciones fugaces (sin datos del paciente). La tablet los une con
+// lo suyo para el cuadro de estadísticas (atendidos, sincronizadas,
+// pendientes) sin contar dos veces lo que ya subió.
+router.get('/mis-estadisticas', verificarToken, verificarNivel(2), async (req, res) => {
+  const eventoId = parseInt(req.query.evento_id, 10);
+  if (!idValido(eventoId)) return res.status(400).json({ error: 'evento_id inválido' });
+  try {
+    const [hc, fug] = await Promise.all([
+      pool.query('SELECT client_id FROM historias_clinicas WHERE evento_id = $1 AND usuario_id = $2', [eventoId, req.usuario.id]),
+      pool.query('SELECT client_id FROM atenciones_fugaces WHERE evento_id = $1 AND usuario_id = $2', [eventoId, req.usuario.id])
+    ]);
+    res.set('Cache-Control', 'no-store').json({
+      evento_id: eventoId,
+      hc: hc.rows.map(r => r.client_id),
+      fugaces: fug.rows.map(r => r.client_id)
+    });
+  } catch (err) {
+    console.error('mis-estadisticas:', err.message);
+    res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+
 // GET /api/hc/paciente?tipo_doc=CC&documento=123 — solo enfermero (nivel 2)
 // asignado a un evento en curso (protección de datos de salud, Ley 1581).
 // Identificación y antecedentes de la última atención del paciente, para

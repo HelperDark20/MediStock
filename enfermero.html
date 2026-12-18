@@ -70,6 +70,9 @@
 
     <!-- Panel de registro -->
     <div id="lt-panel">
+      <!-- Estadísticas del evento: atendidos, sincronizadas, pendientes -->
+      <div class="lt-stats" id="lt-stats"></div>
+
       <!-- Estado de conexión: en línea / offline, pendientes y sincronización -->
       <div class="lt-modo" id="lt-modo"></div>
 
@@ -101,16 +104,18 @@
         <!-- Atención de pacientes fugaces (js/lite/fugaz-lite.js) -->
         <div id="lt-fug-editor">
           <div class="lt-hc-top">
-            <button type="button" class="lt-btn-sec" data-fug="volver">‹ Volver</button>
+            <button type="button" class="lt-btn-sec" data-fug="volver" id="lt-fug-volver">‹ Volver</button>
             <div class="lt-hc-titulo">Atención fugaz</div>
+            <button type="button" class="lt-btn-sec peligro lt-hc-descartar" data-fug="descartar-abierta" id="lt-fug-descartar">Descartar</button>
           </div>
           <div id="lt-fug-cuerpo"></div>
         </div>
 
         <div id="lt-hc-editor">
           <div class="lt-hc-top">
-            <button type="button" class="lt-btn-sec" data-hc="volver">‹ Mis historias</button>
+            <button type="button" class="lt-btn-sec" data-hc="volver" id="lt-hc-volver">‹ Mis historias</button>
             <div class="lt-hc-titulo" id="lt-hc-titulo"></div>
+            <button type="button" class="lt-btn-sec peligro lt-hc-descartar" data-hc="descartar-abierta" id="lt-hc-descartar">Descartar</button>
           </div>
           <div class="lt-hc-guardado" id="lt-hc-guardado"></div>
           <div class="lt-pasos" id="lt-hc-pasos"></div>
@@ -195,9 +200,28 @@
   </div>
 </div>
 
+<!-- Código de supervisor: sincronizar y descartar (js/lite/enfermero-lite.js) -->
+<div class="lt-modal-fondo" id="lt-sup">
+  <div class="lt-modal lt-sup">
+    <div class="lt-sup-cab">
+      <img src="img/iconos/codigo-supervisor.svg" alt="" class="lt-sup-ico">
+      <div class="lt-modal-titulo" id="lt-sup-titulo">Código de supervisor</div>
+    </div>
+    <div class="lt-modal-cuerpo" id="lt-sup-texto"></div>
+    <input class="lt-input lt-sup-codigo" type="tel" id="lt-sup-codigo" inputmode="numeric" pattern="[0-9]*" maxlength="6"
+           autocomplete="off" autocorrect="off" spellcheck="false" placeholder="••••••" aria-label="Código de supervisor">
+    <div class="lt-error" id="lt-sup-error"></div>
+    <div class="lt-modal-botones">
+      <button type="button" class="lt-btn-sec" id="lt-sup-cancelar">Cancelar</button>
+      <button type="button" class="lt-btn-sec primario" id="lt-sup-confirmar">Confirmar</button>
+    </div>
+  </div>
+</div>
+
 <div class="lt-toast" id="lt-toast"></div>
 
 <!-- hc-lite.js va antes: enfermero-lite.js lo conecta al arrancar -->
+<script src="js/lite/sha256-lite.js"></script>
 <script src="js/lite/hc-lite.js"></script>
 <script src="js/lite/fugaz-lite.js"></script>
 <script src="js/lite/enfermero-lite.js"></script>

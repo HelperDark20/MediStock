@@ -40,8 +40,9 @@ app.get('/hc-editor', (req, res) => res.sendFile(path.join(__dirname, 'hc-editor
 const crypto = require('crypto');
 const fs = require('fs');
 const ARCHIVOS_PANEL = [
-  'enfermero.html', 'css/enfermero-lite.css', 'js/lite/enfermero-lite.js', 'js/lite/hc-lite.js', 'js/lite/fugaz-lite.js', 'js/lite/sw-enfermero.js',
-  'fonts/METHANERSE_Free_Trial.woff2', 'fonts/METHANERSE_Free_Trial.woff', 'logo.png', 'img/avatares/enfermero.svg'
+  'enfermero.html', 'css/enfermero-lite.css', 'js/lite/enfermero-lite.js', 'js/lite/hc-lite.js', 'js/lite/fugaz-lite.js', 'js/lite/sha256-lite.js', 'js/lite/sw-enfermero.js',
+  'fonts/METHANERSE_Free_Trial.woff2', 'fonts/METHANERSE_Free_Trial.woff', 'logo.png', 'img/avatares/enfermero.svg',
+  'img/iconos/pacientes-atendidos.svg', 'img/iconos/hc-sincronizadas.svg', 'img/iconos/hc-pendientes.svg', 'img/iconos/codigo-supervisor.svg'
 ];
 const hashPanel = crypto.createHash('sha1');
 ARCHIVOS_PANEL.forEach(f => hashPanel.update(fs.readFileSync(path.join(__dirname, f))));
@@ -62,10 +63,15 @@ app.get('/enfermero.appcache', (req, res) => {
     '/css/enfermero-lite.css',
     '/js/lite/hc-lite.js',
     '/js/lite/fugaz-lite.js',
+    '/js/lite/sha256-lite.js',
     '/js/lite/enfermero-lite.js',
     '/fonts/METHANERSE_Free_Trial.woff',
     '/logo.png',
     '/img/avatares/enfermero.svg',
+    '/img/iconos/pacientes-atendidos.svg',
+    '/img/iconos/hc-sincronizadas.svg',
+    '/img/iconos/hc-pendientes.svg',
+    '/img/iconos/codigo-supervisor.svg',
     'NETWORK:',
     '*',
     ''

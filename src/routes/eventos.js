@@ -7,6 +7,7 @@ const { fechaValida } = require('../utils/fechas');
 const { bloqueoPorTurnosAbiertos } = require('../utils/asistencia');
 const { normalizarPunto, medicoDelPunto } = require('../utils/puntos');
 const { HORAS_PERMITIDAS } = require('../utils/sync-tardia');
+const supervisor = require('../utils/supervisor');
 
 // :id, :usuarioId deben ser ids numéricos (si no, 400 en vez de error 500)
 validarParamsId(router, 'id', 'usuarioId');
@@ -138,7 +139,8 @@ async function _puntoPorNombre(client, eventoId, nombre) {
 router.get('/', verificarToken, verificarNivel(3), async (req, res) => {
   try {
     const eventos = await pool.query(`
-      SELECT e.*, u.nombre AS ubicacion_nombre
+      SELECT e.*, u.nombre AS ubicacion_nombre,
+             EXISTS (SELECT 1 FROM evento_supervisor s WHERE s.evento_id = e.id) AS tiene_codigo_supervisor
       FROM eventos e
       LEFT JOIN ubicaciones u ON e.ubicacion_id = u.id
       WHERE e.activo = true
@@ -229,6 +231,8 @@ router.get('/activos', verificarToken, async (req, res) => {
       WHERE eu.evento_id = ANY($1::int[]) AND us.nivel = ${NIVEL_MEDICO} AND us.activo = true
       ORDER BY us.nombre
     `, [ids]);
+    // Hash del código de supervisor: la tablet lo usa para descartar sin red
+    const sup = await supervisor.paraTablet(ids);
 
     res.json(result.rows.map(e => {
       const { punto_id, punto_nombre, punto_medico_id, ...ev } = e;
@@ -238,9 +242,100 @@ router.get('/activos', verificarToken, async (req, res) => {
         ...ev,
         punto: punto_nombre ? { id: punto_id, nombre: punto_nombre } : null,
         bodegas: bodegas.rows.filter(b => b.evento_id === e.id).map(b => ({ id: b.id, nombre: b.nombre })),
-        medicos: medico ? [medico] : []
+        medicos: medico ? [medico] : [],
+        supervisor: sup[e.id] || null
       };
     }));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+
+// ── CÓDIGO DE SUPERVISOR (src/utils/supervisor.js) ──
+// La tablet lo pide para Sincronizar y para descartar una HC o una fugaz.
+// El control es de la tablet; aquí se valida con red y queda el rastro.
+
+// ¿El usuario está (o estuvo) en el evento? Sirve también para finalizados
+async function _asignadoAlEvento(eventoId, usuarioId) {
+  const r = await pool.query(
+    `SELECT e.id, e.nombre, e.estado FROM eventos e
+     JOIN evento_usuarios eu ON eu.evento_id = e.id AND eu.usuario_id = $2
+     WHERE e.id = $1 AND e.activo = true`, [eventoId, usuarioId]);
+  return r.rows[0] || null;
+}
+
+function _usoIdValido(v) {
+  const s = String(v || '');
+  return /^[A-Za-z0-9_-]{8,64}$/.test(s) ? s : null;
+}
+
+// POST /api/eventos/supervisor/autorizar — nivel 2+
+// body: { evento_id, accion, codigo, uso_id, objeto_client_id?, detalle? }
+// 200 { ok: true } · 403 código incorrecto · 409 evento sin código · 429 muchos intentos
+router.post('/supervisor/autorizar', verificarToken, verificarNivel(2), async (req, res) => {
+  const b = req.body || {};
+  const eventoId = idValido(b.evento_id);
+  const usoId = _usoIdValido(b.uso_id);
+  if (!eventoId || !usoId || supervisor.ACCIONES.indexOf(b.accion) < 0) {
+    return res.status(400).json({ error: 'Solicitud de autorización inválida' });
+  }
+  try {
+    const ev = await _asignadoAlEvento(eventoId, req.usuario.id);
+    if (!ev) return res.status(403).json({ error: 'No estás asignado/a a ese evento' });
+    const fila = await supervisor.filaDe(eventoId);
+    if (!fila) {
+      return res.status(409).json({ sin_codigo: true,
+        error: `El evento ${ev.nombre} no tiene código de supervisor: pide al administrador que lo asigne` });
+    }
+    if (await supervisor.usoExiste(usoId)) {
+      return res.status(400).json({ error: 'Esa autorización ya se usó: vuelve a escribir el código' });
+    }
+    if (await supervisor.fallosRecientes(eventoId, req.usuario.id) >= supervisor.MAX_FALLOS) {
+      return res.status(429).json({ error: `Demasiados intentos con un código incorrecto. Espera ${supervisor.VENTANA_FALLOS_MIN} minutos.` });
+    }
+    const ok = supervisor.coincide(b.codigo, fila);
+    await supervisor.anotarUso({
+      uso_id: usoId, evento_id: eventoId, usuario_id: req.usuario.id, usuario_nombre: req.usuario.nombre,
+      accion: b.accion, resultado: ok ? 'ok' : 'fallido',
+      objeto_client_id: typeof b.objeto_client_id === 'string' ? b.objeto_client_id.slice(0, 64) : null,
+      detalle: supervisor.detalleSeguro(b.detalle), offline: false
+    });
+    if (!ok) return res.status(403).json({ codigo_incorrecto: true, error: 'Código de supervisor incorrecto' });
+    res.json({ ok: true, version: fila.version });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+
+// POST /api/eventos/supervisor/usos — nivel 2+. La tablet sube los usos del
+// código hechos sin red (descartes). body: { usos: [{ uso_id, evento_id,
+// accion, resultado, objeto_client_id, detalle, usado_at }] }
+const MAX_USOS_LOTE = 200;
+const TOLERANCIA_RELOJ_MS = 10 * 60 * 1000;
+router.post('/supervisor/usos', verificarToken, verificarNivel(2), async (req, res) => {
+  const usos = Array.isArray(req.body && req.body.usos) ? req.body.usos.slice(0, MAX_USOS_LOTE) : null;
+  if (!usos) return res.status(400).json({ error: 'Faltan los usos' });
+  const asignados = {};
+  let registrados = 0;
+  try {
+    for (const u of usos) {
+      const usoId = _usoIdValido(u && u.uso_id), eventoId = idValido(u && u.evento_id);
+      if (!usoId || !eventoId || supervisor.ACCIONES.indexOf(u.accion) < 0 || supervisor.RESULTADOS.indexOf(u.resultado) < 0) continue;
+      if (asignados[eventoId] === undefined) asignados[eventoId] = !!await _asignadoAlEvento(eventoId, req.usuario.id);
+      if (!asignados[eventoId]) continue;
+      const t = new Date(u.usado_at);
+      const usado = isNaN(t.getTime()) || t.getTime() > Date.now() + TOLERANCIA_RELOJ_MS ? new Date() : t;
+      await supervisor.anotarUso({
+        uso_id: usoId, evento_id: eventoId, usuario_id: req.usuario.id, usuario_nombre: req.usuario.nombre,
+        accion: u.accion, resultado: u.resultado,
+        objeto_client_id: typeof u.objeto_client_id === 'string' ? u.objeto_client_id.slice(0, 64) : null,
+        detalle: supervisor.detalleSeguro(u.detalle), offline: true, usado_at: usado.toISOString()
+      });
+      registrados++;
+    }
+    res.json({ ok: true, recibidos: registrados });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error del servidor' });
@@ -271,6 +366,36 @@ router.get('/sugerencia-puntos', verificarToken, verificarNivel(4), async (req, 
   }
 });
 
+// PUT /api/eventos/:id/codigo-supervisor — nivel 4. Asigna o cambia el
+// código (en cualquier estado: también finalizado, para la sincronización
+// tardía). Nunca se devuelve el código. body: { codigo }
+router.put('/:id/codigo-supervisor', verificarToken, verificarNivel(4), async (req, res) => {
+  const err = supervisor.validarFormato(req.body && req.body.codigo);
+  if (err) return res.status(400).json({ error: err });
+  try {
+    const ev = await pool.query('SELECT id FROM eventos WHERE id = $1 AND activo = true', [req.params.id]);
+    if (!ev.rows.length) return res.status(404).json({ error: 'Evento no encontrado' });
+    await supervisor.guardarCodigo(pool, ev.rows[0].id, req.body.codigo, req.usuario);
+    res.json({ mensaje: 'Código de supervisor guardado' });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+
+// GET /api/eventos/:id/supervisor-usos — nivel 4. Rastro del código
+router.get('/:id/supervisor-usos', verificarToken, verificarNivel(4), async (req, res) => {
+  try {
+    const r = await pool.query(
+      `SELECT accion, resultado, usuario_nombre, objeto_client_id, detalle, offline, usado_at, registrado_at
+       FROM supervisor_usos WHERE evento_id = $1 ORDER BY usado_at DESC LIMIT 500`, [req.params.id]);
+    res.json(r.rows);
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+
 // GET /api/eventos/:id — detalle de un evento (nivel 4, vista del evento)
 router.get('/:id', verificarToken, verificarNivel(4), async (req, res) => {
   try {
@@ -293,9 +418,14 @@ router.get('/:id', verificarToken, verificarNivel(4), async (req, res) => {
     const reaperturas = await pool.query(
       `SELECT motivo, finalizado_at, ajustes, usuario_nombre, created_at
        FROM evento_reaperturas WHERE evento_id = $1 ORDER BY id DESC`, [evento.id]);
+    // Del código de supervisor solo se informa si existe y quién lo cambió
+    const sup = await pool.query(
+      'SELECT actualizado_por_nombre, actualizado_at FROM evento_supervisor WHERE evento_id = $1', [evento.id]);
     res.json({ ...evento, puntos: puntosPorEvento[evento.id] || [], personal: personalPorEvento[evento.id] || [],
       sync_tardia: tardia.rows.find(t => t.abierta) || null, sync_tardia_historial: tardia.rows,
-      reaperturas: reaperturas.rows });
+      reaperturas: reaperturas.rows,
+      tiene_codigo_supervisor: !!sup.rows.length,
+      codigo_supervisor: sup.rows.length ? { actualizado_por: sup.rows[0].actualizado_por_nombre, actualizado_at: sup.rows[0].actualizado_at } : null });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error del servidor' });
@@ -545,6 +675,9 @@ function _responderError(res, err, mensaje) {
 router.post('/', verificarToken, verificarNivel(4), async (req, res) => {
   const datos = _datosEvento(req.body);
   if (datos.error) return res.status(400).json({ error: datos.error });
+  // Todo evento nuevo nace con código de supervisor
+  const errCodigo = supervisor.validarFormato(req.body.codigo_supervisor);
+  if (errCodigo) return res.status(400).json({ error: errCodigo });
   const conEstructura = req.body.puntos !== undefined || req.body.medicos !== undefined || req.body.enfermeros !== undefined;
   const est = conEstructura ? _formaEstructura(req.body) : null;
   if (est && est.error) return res.status(400).json(est);
@@ -562,6 +695,7 @@ router.post('/', verificarToken, verificarNivel(4), async (req, res) => {
       [nombre, fecha_inicio, fecha_fin, ubicacion_id, req.usuario.id, hora_inicio, hora_fin]
     );
     const ev = evento.rows[0];
+    await supervisor.guardarCodigo(client, ev.id, req.body.codigo_supervisor, req.usuario);
     if (est) await _aplicarEstructura(client, ev, est);
     const fin = await client.query('SELECT * FROM eventos WHERE id = $1', [ev.id]);
     await client.query('COMMIT');

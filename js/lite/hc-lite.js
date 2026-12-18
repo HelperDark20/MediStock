@@ -197,6 +197,74 @@ var HCLite = (function(){
     return { total: lista.length, porEnviar: porEnviar + novPend, enCurso: lista.length - porEnviar, novedades: novPend };
   }
 
+  // ── Una sola atención a la vez ──
+  // En curso = HC en borrador (incluye las que el servidor rechazó) y
+  // novedades sin terminar. No se puede salir de ellas: se terminan o se
+  // descartan (con el código del supervisor). Una HC sin ningún dato del
+  // paciente se puede cancelar sin código.
+  function esVacia(h){
+    if(!h || h.modo === 'admin') return false;
+    var d = h.datos || {};
+    if(h.modo === 'novedad'){
+      return !(d.signos_tomas || []).length && !(d.procedimientos || []).length && !(d.medicamentos || []).length && !d.cierre_editado;
+    }
+    if(h.tuvo_datos) return false;
+    // Borradores de versiones anteriores (sin la marca): con módulos avanzados no son vacíos
+    if(!h.datos_base && (h.max_paso || 1) > 1) return false;
+    var p = d.paciente || {};
+    var f = h.firmas || {};
+    return !txt(p.nombres) && !txt(p.apellidos) && !txt(p.documento) && !p.nn && !txt((d.motivo || {}).relato) &&
+      !(d.medicamentos || []).length && !f.paciente && !f.medico && !f.enfermero && !h.error_envio;
+  }
+  function enCurso(idUsuario){
+    var l = leerTodas(idUsuario), nv = leerNovedades(idUsuario), n = 0, i;
+    for(i = 0; i < l.length; i++) if(l[i].estado !== 'por_enviar') n++;
+    for(i = 0; i < nv.length; i++) if(nv[i].estado !== 'por_enviar') n++;
+    return n;
+  }
+  // Se puede salir del editor sin terminar: admin, HC ya terminada (por
+  // enviar) o sin ningún dato
+  function puedeSalir(){
+    return !hc || hc.modo === 'admin' || hc.estado === 'por_enviar' || esVacia(hc);
+  }
+  // Al abrir el panel: se borran los borradores sin ningún dato (p. ej. una
+  // HC creada por error) que no estén abiertos
+  function purgarVacias(){
+    var l = leerTodas(), resto = [], cambio = false, i;
+    for(i = 0; i < l.length; i++){
+      if(l[i].estado === 'borrador' && esVacia(l[i]) && !(hc && hc.client_id === l[i].client_id)) cambio = true;
+      else resto.push(l[i]);
+    }
+    if(cambio) guardarTodas(resto);
+    var nv = leerNovedades(), restoN = [], cambioN = false;
+    for(i = 0; i < nv.length; i++){
+      if(nv[i].estado === 'borrador' && esVacia(nv[i]) && !(hc && hc.nov_id === nv[i].nov_id)) cambioN = true;
+      else restoN.push(nv[i]);
+    }
+    if(cambioN) guardarNovedades(restoN);
+  }
+  // Si hay exactamente una atención en curso (y ninguna fugaz abierta), se
+  // abre sola: así no queda olvidada
+  function reanudar(){
+    if(hc || (U.fugazActiva && U.fugazActiva())) return false;
+    var l = leerTodas(), nv = leerNovedades(), borr = [], novs = [], i;
+    for(i = 0; i < l.length; i++) if(l[i].estado !== 'por_enviar') borr.push(l[i]);
+    for(i = 0; i < nv.length; i++) if(nv[i].estado !== 'por_enviar') novs.push(nv[i]);
+    if(borr.length + novs.length !== 1) return false;
+    if(borr.length) abrir(borr[0].client_id); else abrirNovedad(novs[0].nov_id);
+    return true;
+  }
+  // Antes de crear otra: no puede haber una en curso
+  function avisoEnCurso(){
+    var n = enCurso() + (U.fugazActiva && U.fugazActiva() ? 1 : 0);
+    if(!n) return false;
+    U.modal('Termina la atención en curso',
+      'Solo se puede diligenciar <strong>una atención a la vez</strong>. Tienes ' + (n === 1 ? 'una atención en curso' : '<strong>' + n + ' atenciones en curso</strong>') +
+      ': termínala y guárdala, o descártala con el código del supervisor, antes de empezar otra.',
+      [{ texto: 'Ir a la atención', clase: 'primario', accion: function(){ if(!reanudar()) renderLista(); } }]);
+    return true;
+  }
+
   function buscarHC(lista, clientId){
     for(var i = 0; i < lista.length; i++) if(lista[i].client_id === clientId) return i;
     return -1;
@@ -214,10 +282,14 @@ var HCLite = (function(){
     }
     hc.actualizada_at = new Date().toISOString();
     if(hc.modo === 'novedad') return guardarNovedadLocal();
+    // Una vez que se escribió algo, ya no es "vacía" aunque se borre (para
+    // descartarla se necesita el código del supervisor)
+    if(!hc.tuvo_datos && hc.datos_base && JSON.stringify(hc.datos) !== hc.datos_base) hc.tuvo_datos = true;
     var lista = leerTodas();
     var i = buscarHC(lista, hc.client_id);
     if(i >= 0) lista[i] = hc; else lista.push(hc);
     var ok = guardarTodas(lista);
+    renderBarra();
     var el = U.$('lt-hc-guardado');
     if(el){
       el.className = 'lt-hc-guardado' + (ok ? '' : ' error');
@@ -231,6 +303,7 @@ var HCLite = (function(){
     var i = buscarNov(lista, hc.nov_id);
     if(i >= 0) lista[i] = hc; else lista.push(hc);
     var ok = guardarNovedades(lista);
+    renderBarra();
     var el = U.$('lt-hc-guardado');
     if(el){
       el.className = 'lt-hc-guardado' + (ok ? '' : ' error');
@@ -1547,6 +1620,18 @@ var HCLite = (function(){
     U.$('lt-hc-anterior').style.visibility = hc.paso > 1 ? 'visible' : 'hidden';
     U.$('lt-hc-siguiente').style.display = hc.paso < 7 ? '' : 'none';
     renderPasos();
+    renderBarra();
+  }
+
+  // Botones de la barra del editor (panel de enfermero): volver solo si se
+  // puede salir; si no, "Descartar" (con el código del supervisor)
+  function renderBarra(){
+    var v = U.$('lt-hc-volver'), d = U.$('lt-hc-descartar');
+    if(!v || !d || !hc || hc.modo === 'admin') return;
+    var vacia = hc.estado !== 'por_enviar' && esVacia(hc);
+    v.style.display = puedeSalir() ? '' : 'none';
+    v.textContent = vacia ? 'Cancelar' : '‹ Mis historias';
+    d.className = 'lt-btn-sec peligro lt-hc-descartar' + (!puedeSalir() ? ' on' : '');
   }
 
   function irA(n, sinScroll){
@@ -1588,6 +1673,7 @@ var HCLite = (function(){
     U.$('lt-hc-guardado').className = 'lt-hc-guardado';
     mostrarErrores([]);
     renderModulo();
+    U.renderModo();
     window.scrollTo(0, 0);
   }
 
@@ -1597,13 +1683,35 @@ var HCLite = (function(){
     U.mostrar('lt-hc-editor', false);
     U.mostrar('lt-hc-inicio', true);
     renderLista();
+    U.renderModo();
+    window.scrollTo(0, 0);
+  }
+
+  // "Cancelar" una HC o novedad sin ningún dato: se borra sin código
+  function cancelarVacia(){
+    if(!hc || !esVacia(hc)) return;
+    clearTimeout(_guardarTimer);
+    if(hc.modo === 'novedad'){
+      var nv = leerNovedades(), k = buscarNov(nv, hc.nov_id);
+      if(k >= 0){ nv.splice(k, 1); guardarNovedades(nv); }
+    } else {
+      var l = leerTodas(), j = buscarHC(l, hc.client_id);
+      if(j >= 0){ l.splice(j, 1); guardarTodas(l); }
+    }
+    hc = null;
+    U.mostrar('lt-hc-editor', false);
+    U.mostrar('lt-hc-inicio', true);
+    renderLista();
+    U.renderModo();
     window.scrollTo(0, 0);
   }
 
   function crear(){
     if(!st.evento){ U.toast('Primero elige el evento', 'error'); return; }
+    if(avisoEnCurso()) return;
     hc = nuevaHC();
     completarEstructura(hc);
+    hc.datos_base = JSON.stringify(hc.datos);
     if(!guardarHC()){
       hc = null;
       U.modal('No hay espacio en la tablet', 'No se pudo crear la historia clínica. Envía o sincroniza las que tienes pendientes e intenta de nuevo.', [{ texto: 'Entendido', clase: 'primario' }]);
@@ -1917,25 +2025,44 @@ var HCLite = (function(){
       U.modal('Enviar historia clínica',
         'Esta historia clínica tiene <strong>' + pendientes + ' consumo' + (pendientes !== 1 ? 's' : '') + ' guardado' + (pendientes !== 1 ? 's' : '') + ' en la tablet</strong>. ' +
         'Se sincronizarán primero los consumos y después se enviará la historia clínica.<br><br>Después ya no podrás modificarla desde la tablet.',
-        [{ texto: 'Cancelar' }, { texto: 'Sincronizar y enviar', clase: 'primario', accion: function(){
+        [{ texto: 'Cancelar' }, { texto: 'Subir consumos y enviar', clase: 'primario', accion: function(){
           hc.estado = 'por_enviar';
           guardarHC();
-          cerrarEditor();
-          U.sincronizar();
+          U.renderModo();
+          enviarConConsumos(hc);
         } }]);
       return;
     }
     if(hc.estado === 'por_enviar'){ enviarAhora(); return; }
     U.modal('Enviar historia clínica',
       '¿Enviar la historia clínica de <strong>' + U.escHtml(nombrePaciente(hc)) + '</strong>?<br><br>Después ya no podrás modificarla desde la tablet.' +
-      (st.offline ? '<br><br>Estás <strong>sin conexión</strong>: quedará pendiente y se enviará con el botón Sincronizar.' : ''),
+      (st.offline ? '<br><br>Estás <strong>sin conexión</strong>: quedará pendiente y la sincronizará el supervisor con su código.' : ''),
       [{ texto: 'Cancelar' }, { texto: st.offline ? 'Guardar para enviar' : 'Enviar', clase: 'primario', accion: function(){
         hc.estado = 'por_enviar';
         guardarHC();
         U.renderModo();
-        if(st.offline){ U.toast('Pendiente de envío: se enviará al sincronizar', 'ok'); cerrarEditor(); return; }
+        if(st.offline){ U.toast('Pendiente de envío: el supervisor la sincroniza con su código', 'ok'); cerrarEditor(); return; }
         enviarAhora();
       } }]);
+  }
+
+  // Sube los consumos de ESTA historia clínica guardados en la tablet y
+  // después la envía (es su propio envío: no pide el código de supervisor)
+  function enviarConConsumos(h){
+    var btns = document.querySelectorAll('[data-hc="enviar"]');
+    for(var i = 0; i < btns.length; i++){ btns[i].disabled = true; btns[i].textContent = 'Subiendo consumos…'; }
+    U.subirConsumosDe(h.client_id, function(rc){
+      if(rc.sinRed || rc.sesion){
+        if(hc && hc.client_id === h.client_id) renderModulo();
+        if(rc.sesion) U.modal('Tu sesión venció', 'La historia clínica quedó guardada en la tablet como pendiente de envío. Sal, vuelve a ingresar y pide al supervisor que la sincronice.', [{ texto: 'Entendido', clase: 'primario' }]);
+        else U.toast('Sin conexión: la HC quedó pendiente; el supervisor la sincronizará con su código', 'error');
+        if(hc && hc.client_id === h.client_id) cerrarEditor();
+        return;
+      }
+      // Con consumos rechazados el servidor rechaza la HC y vuelve a borrador
+      // con el motivo (igual que al sincronizar)
+      if(hc && hc.client_id === h.client_id) enviarAhora(); else U.renderModo();
+    });
   }
 
   function enviarAhora(){
@@ -1959,9 +2086,10 @@ var HCLite = (function(){
       }
       if(hc && hc.client_id === h.client_id) renderModulo();
       if(res.sinRed){
-        U.toast('Sin conexión: la HC quedó pendiente y se enviará al sincronizar', 'error');
+        U.toast('Sin conexión: la HC quedó pendiente; el supervisor la sincronizará con su código', 'error');
+        if(hc && hc.client_id === h.client_id) cerrarEditor();
       } else if(res.sesion){
-        U.modal('Tu sesión venció', 'La historia clínica quedó guardada en la tablet como pendiente de envío. Sal, vuelve a ingresar y pulsa Sincronizar.', [{ texto: 'Entendido', clase: 'primario' }]);
+        U.modal('Tu sesión venció', 'La historia clínica quedó guardada en la tablet como pendiente de envío. Sal, vuelve a ingresar y pide al supervisor que la sincronice.', [{ texto: 'Entendido', clase: 'primario' }]);
       } else {
         U.modal('No se pudo enviar', U.escHtml(res.error) + '<br><br>Corrige el dato y vuelve a enviar.', [{ texto: 'Entendido', clase: 'primario' }]);
       }
@@ -2036,6 +2164,11 @@ var HCLite = (function(){
     var html = '';
     if(!lista.length){
       html += '<div class="lt-vacio">No tienes historias clínicas en curso.</div>';
+    }
+    var nCurso = enCurso();
+    if(nCurso > 1){
+      html += '<div class="lt-en-curso">Tienes <strong>' + nCurso + ' atenciones en curso</strong>. Ahora solo se puede llevar una a la vez: ' +
+        'termínalas o descártalas (con el código del supervisor) antes de crear otra.</div>';
     }
     for(var i = 0; i < lista.length; i++){
       var h = lista[i];
@@ -2122,6 +2255,7 @@ var HCLite = (function(){
   function nuevaNovedad(hcClientId){
     var pend = novedadDe(hcClientId);
     if(pend){ abrirNovedad(pend.nov_id); return; }
+    if(avisoEnCurso()) return;
     var e = enviadaDe(hcClientId);
     if(!e || !e.copia){ U.toast('Esta historia clínica ya no está en la tablet', 'error'); renderLista(); return; }
     var c = e.copia, d = c.datos;
@@ -2155,6 +2289,7 @@ var HCLite = (function(){
     U.$('lt-hc-guardado').className = 'lt-hc-guardado';
     mostrarErrores([]);
     renderModulo();
+    U.renderModo();
     window.scrollTo(0, 0);
   }
 
@@ -2165,6 +2300,7 @@ var HCLite = (function(){
     U.$('lt-hc-pasos').innerHTML = '';
     U.$('lt-hc-anterior').style.display = 'none';
     U.$('lt-hc-siguiente').style.display = 'none';
+    renderBarra();
   }
 
   function moduloNovedad(){
@@ -2232,7 +2368,7 @@ var HCLite = (function(){
     for(var k = 0; k < meds.length; k++) if(U.consumoEnCola(meds[k].client_id)) pendientes++;
     U.modal('Guardar novedad',
       '¿Guardar la novedad de <strong>' + U.escHtml(hc.consecutivo) + '</strong> (' + U.escHtml(nombrePaciente(hc)) + ')?<br><br>Queda con tu nombre y la hora, y se agrega a la historia clínica.' +
-      (st.offline ? '<br><br>Estás <strong>sin conexión</strong>: se enviará con el botón Sincronizar.'
+      (st.offline ? '<br><br>Estás <strong>sin conexión</strong>: quedará pendiente y la sincronizará el supervisor con su código.'
         : (pendientes ? '<br><br>Tiene consumos guardados en la tablet: se sincronizan primero.' : '')),
       [{ texto: 'Cancelar' }, { texto: st.offline ? 'Guardar para enviar' : 'Guardar', clase: 'primario', accion: function(){
         hc.estado = 'por_enviar';
@@ -2240,8 +2376,22 @@ var HCLite = (function(){
         delete hc.error_envio;
         guardarHC();
         U.renderModo();
-        if(st.offline){ U.toast('Novedad pendiente de envío: se enviará al sincronizar', 'ok'); cerrarEditor(); return; }
-        if(pendientes){ cerrarEditor(); U.sincronizar(); return; }
+        if(st.offline){ U.toast('Novedad pendiente de envío: el supervisor la sincroniza con su código', 'ok'); cerrarEditor(); return; }
+        if(pendientes){
+          // Sube solo los consumos de esta HC y después la novedad (sin código)
+          var n = hc;
+          U.subirConsumosDe(n.client_id, function(rc){
+            var abierta = hc && hc.nov_id === n.nov_id;
+            if(rc.sinRed || rc.sesion){
+              if(rc.sesion) U.modal('Tu sesión venció', 'La novedad quedó guardada en la tablet como pendiente de envío. Vuelve a ingresar y pide al supervisor que la sincronice.', [{ texto: 'Entendido', clase: 'primario' }]);
+              else U.toast('Sin conexión: la novedad quedó pendiente; el supervisor la sincronizará con su código', 'error');
+              if(abierta) cerrarEditor();
+              return;
+            }
+            if(abierta) enviarNovedadAhora(); else U.renderModo();
+          });
+          return;
+        }
         enviarNovedadAhora();
       } }]);
   }
@@ -2337,14 +2487,22 @@ var HCLite = (function(){
     sig(0);
   }
 
-  function pedirDescartarNovedad(){
+  // Desde la pantalla sin evento: abre la novedad en memoria y la descarta
+  function descartarNovedadId(novId, cb){
+    var l = leerNovedades(), i = buscarNov(l, novId);
+    if(i < 0) return;
+    hc = l[i];
+    pedirDescartarNovedad(function(){ if(cb) cb(); }, function(){ hc = null; });
+  }
+  function pedirDescartarNovedad(alTerminar, alCancelar){
     if(hc.datos.medicamentos.length){
+      if(alCancelar) alCancelar();
       U.modal('Hay consumos registrados', 'Esta novedad tiene medicamentos o insumos registrados. Quítalos primero (el stock vuelve a la bodega) y después descártala.', [{ texto: 'Entendido', clase: 'primario' }]);
       return;
     }
     var novId = hc.nov_id;
     U.modal('Descartar novedad', '¿Descartar esta novedad? No se agregará nada a la historia clínica.',
-      [{ texto: 'Cancelar' }, { texto: 'Descartar', clase: 'peligro', accion: function(){
+      [{ texto: 'Cancelar', accion: alCancelar || null }, { texto: 'Descartar', clase: 'peligro', accion: function(){
         var l = leerNovedades(), i = buscarNov(l, novId);
         if(i >= 0){ l.splice(i, 1); guardarNovedades(l); }
         hc = null;
@@ -2352,7 +2510,9 @@ var HCLite = (function(){
         U.mostrar('lt-hc-inicio', true);
         renderLista();
         U.renderModo();
+        window.scrollTo(0, 0);
         U.toast('Novedad descartada');
+        if(typeof alTerminar === 'function') alTerminar();
       } }]);
   }
 
@@ -2462,21 +2622,40 @@ var HCLite = (function(){
   // tablet; los ya registrados se anulan en el servidor, lo que necesita
   // conexión: sin señal la HC no se descarta.
   var _descartando = false;
-  function pedirDescartar(clientId){
+  function pedirDescartar(clientId, alTerminar){
+    if(hc && hc.client_id === clientId){ clearTimeout(_guardarTimer); guardarHC(); }
     var lista = leerTodas();
     var i = buscarHC(lista, clientId);
     if(i < 0) return;
-    var meds = (lista[i].datos && lista[i].datos.medicamentos) || [];
-    U.modal('Descartar historia clínica',
-      '¿Descartar la historia clínica de <strong>' + U.escHtml(nombrePaciente(lista[i])) + '</strong>? Se borrará de la tablet y no se podrá recuperar.' +
-      (meds.length ? '<br><br>' + (meds.length === 1 ? 'Su medicamento o insumo vuelve' : 'Sus <strong>' + meds.length + '</strong> medicamentos e insumos vuelven') +
-        ' al depósito (queda registrado como reversión). Se necesita conexión.' : ''),
-      [{ texto: 'Cancelar' }, { texto: 'Descartar', clase: 'peligro', accion: function(){
+    var h = lista[i];
+    if(h.estado === 'borrador' && esVacia(h) && hc && hc.client_id === clientId){ cancelarVacia(); return; }
+    var meds = (h.datos && h.datos.medicamentos) || [];
+    // Consumos ya registrados en el servidor: devolverlos necesita red. Sin
+    // red se avisa antes de pedir el código (y el código se valida en el
+    // servidor), para no dejar en el rastro un descarte que no ocurrió.
+    var enServidor = 0;
+    for(var m = 0; m < meds.length; m++) if(meds[m] && meds[m].client_id && !U.consumoEnCola(meds[m].client_id)) enServidor++;
+    if(enServidor && st.offline){
+      U.modal('Se necesita conexión',
+        'Esta historia clínica tiene <strong>' + enServidor + (enServidor === 1 ? ' consumo ya registrado' : ' consumos ya registrados') + '</strong> en el inventario: para descartarla hay que devolverlos al depósito, y eso necesita internet. ' +
+        'Vuelve a en línea e inténtalo de nuevo.', [{ texto: 'Entendido', clase: 'primario' }]);
+      return;
+    }
+    U.pedirCodigo({
+      accion: 'descartar_hc', evento_id: h.evento_id, objeto_client_id: clientId, soloEnLinea: enServidor > 0,
+      titulo: 'Descartar historia clínica', boton: 'Descartar', clase: 'peligro',
+      detalle: { modulo: h.paso || 1, consumos: meds.length, rechazada: !!h.error_envio },
+      texto: 'La historia clínica de <strong>' + U.escHtml(nombrePaciente(h)) + '</strong> se borra de la tablet y no se podrá recuperar.' +
+        (meds.length ? ' ' + (meds.length === 1 ? 'Su medicamento o insumo vuelve' : 'Sus <strong>' + meds.length + '</strong> medicamentos e insumos vuelven') +
+          ' al depósito (los ya registrados necesitan conexión).' : '') +
+        '<br><br>Requiere el código del supervisor del evento.'
+    }, function(){
         if(_descartando) return;   // doble toque: no devolver dos veces
         _descartando = true;
         devolverConsumos(meds.slice(), function(err){
           _descartando = false;
           if(err){
+            if(hc && hc.client_id === clientId){ var lr = leerTodas(), ir = buscarHC(lr, clientId); if(ir >= 0){ hc = lr[ir]; completarEstructura(hc); renderModulo(); } }
             U.modal('No se pudo descartar', U.escHtml(err.sinRed
               ? 'Sin conexión: los medicamentos e insumos de esta historia clínica ya se descontaron del inventario y hay que devolverlos antes de descartarla. Intenta de nuevo cuando tengas señal.'
               : err.message), [{ texto: 'Entendido', clase: 'primario' }]);
@@ -2487,11 +2666,19 @@ var HCLite = (function(){
           // Si el servidor la había rechazado, se le avisa (el administrador la ve como descartada)
           if(j >= 0 && l[j].error_envio) U.api('POST', '/api/hc/descartada', { client_id: clientId }, function(){});
           if(j >= 0){ l.splice(j, 1); guardarTodas(l); }
+          if(hc && hc.client_id === clientId){
+            clearTimeout(_guardarTimer);
+            hc = null;
+            U.mostrar('lt-hc-editor', false);
+            U.mostrar('lt-hc-inicio', true);
+            window.scrollTo(0, 0);
+          }
           renderLista();
           U.renderModo();
           U.toast('Historia clínica descartada' + (meds.length ? ': sus consumos volvieron al depósito' : ''));
+          if(typeof alTerminar === 'function') alTerminar();
         });
-      } }]);
+    });
   }
 
   // Devuelve al depósito, uno por uno, los consumos de una HC. Los que se
@@ -2530,7 +2717,15 @@ var HCLite = (function(){
     if(a === 'nueva') crear();
     else if(a === 'abrir') abrir(b.getAttribute('data-id'));
     else if(a === 'descartar') pedirDescartar(b.getAttribute('data-id'));
-    else if(a === 'volver'){ if(hc && hc.modo === 'admin') salirAdmin(); else cerrarEditor(); }
+    else if(a === 'volver'){
+      if(hc && hc.modo === 'admin') salirAdmin();
+      else if(hc && hc.estado !== 'por_enviar' && esVacia(hc)) cancelarVacia();
+      else if(puedeSalir()) cerrarEditor();
+    }
+    else if(a === 'descartar-abierta'){
+      if(!hc || hc.modo === 'admin') return;
+      if(hc.modo === 'novedad') pedirDescartarNovedad(); else pedirDescartar(hc.client_id);
+    }
     else if(a === 'siguiente') siguiente();
     else if(a === 'anterior') anterior();
     else if(a === 'paso') irA(parseInt(b.getAttribute('data-paso'), 10));
@@ -2580,6 +2775,10 @@ var HCLite = (function(){
 
   function conectarEventos(){
     var editor = U.$('lt-hc-editor');
+    // Al cerrar Safari, cambiar de app o recargar: lo escrito queda guardado
+    function guardarYa(){ if(hc && hc.modo !== 'admin'){ clearTimeout(_guardarTimer); guardarHC(); } }
+    U.on(window, 'pagehide', guardarYa);
+    U.on(document, 'visibilitychange', function(){ if(document.hidden) guardarYa(); });
     U.on(U.$('lt-tab-hc'), 'click', function(e){
       var b = U.closestData(e.target, 'data-hc');
       if(b && !b.disabled && !U.closestData(e.target, 'data-chip')) accion(b);
@@ -2639,7 +2838,39 @@ var HCLite = (function(){
       if(hc){ return; }   // con una HC abierta se queda en el editor
       U.mostrar('lt-hc-editor', false);
       U.mostrar('lt-hc-inicio', true);
-      renderLista();
+      purgarVacias();
+      if(!reanudar()) renderLista();
+    },
+    // Atenciones en curso (HC en borrador y novedades sin terminar)
+    enCurso: function(idUsuario){ return enCurso(idUsuario); },
+    listaEnCurso: function(idUsuario){
+      var l = leerTodas(idUsuario), nv = leerNovedades(idUsuario), out = [], i;
+      for(i = 0; i < l.length; i++) if(l[i].estado !== 'por_enviar') out.push({ tipo: 'hc', id: l[i].client_id, texto: 'Historia clínica de ' + nombrePaciente(l[i]) });
+      for(i = 0; i < nv.length; i++) if(nv[i].estado !== 'por_enviar') out.push({ tipo: 'novedad', id: nv[i].nov_id, texto: 'Novedad de ' + nv[i].consecutivo });
+      return out;
+    },
+    descartar: function(clientId, cb){ pedirDescartar(clientId, cb); },
+    descartarNovedad: descartarNovedadId,
+    // Eventos de lo pendiente de envío (para pedir el código sin evento activo)
+    eventosPendientes: function(idUsuario){
+      var l = leerTodas(idUsuario), nv = leerNovedades(idUsuario), out = [], i;
+      for(i = 0; i < l.length; i++) if(l[i].estado === 'por_enviar' && l[i].evento_id) out.push(l[i].evento_id);
+      for(i = 0; i < nv.length; i++) if(nv[i].estado === 'por_enviar' && nv[i].evento_id) out.push(nv[i].evento_id);
+      return out;
+    },
+    // Para el cuadro de estadísticas del evento
+    estadisticas: function(evId){
+      var r = { enviadas: [], porEnviar: [], novedades: 0, otrosEventos: 0 }, env = leerEnviadas(), l = leerTodas(), nv = leerNovedades(), i;
+      for(i = 0; i < env.length; i++) if(env[i].evento_id === evId) r.enviadas.push(env[i].client_id);
+      for(i = 0; i < l.length; i++){
+        if(l[i].estado !== 'por_enviar') continue;
+        if(l[i].evento_id === evId) r.porEnviar.push(l[i].client_id); else r.otrosEventos++;
+      }
+      for(i = 0; i < nv.length; i++){
+        if(nv[i].estado !== 'por_enviar') continue;
+        if(nv[i].evento_id === evId) r.novedades++; else r.otrosEventos++;
+      }
+      return r;
     },
     // ¿Hay una HC abierta en el editor? (no recargar la página en ese caso)
     editando: function(){ return !!hc; },
