@@ -288,6 +288,9 @@ router.post('/supervisor/autorizar', verificarToken, verificarNivel(2), async (r
       return res.status(409).json({ sin_codigo: true,
         error: `El evento ${ev.nombre} no tiene código de supervisor: pide al administrador que lo asigne` });
     }
+    if (await supervisor.usoExiste(usoId)) {
+      return res.status(400).json({ error: 'Esa autorización ya se usó: vuelve a escribir el código' });
+    }
     if (await supervisor.fallosRecientes(eventoId, req.usuario.id) >= supervisor.MAX_FALLOS) {
       return res.status(429).json({ error: `Demasiados intentos con un código incorrecto. Espera ${supervisor.VENTANA_FALLOS_MIN} minutos.` });
     }

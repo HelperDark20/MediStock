@@ -85,6 +85,8 @@ var FugazLite = (function(){
   function guardarEnviadas(lista){ U.guardarJSON(U.claveUsuario('fugenv'), lista); }
   // Atención abierta (no las que se están corrigiendo: esas ya están guardadas)
   function guardarActiva(){
+    // Una vez escrita, para descartarla se necesita el código aunque se borre
+    if(f && !f.tuvo_datos && !esVacia(f)) f.tuvo_datos = true;
     if(f && !f.corrigiendo){
       var copia = {}, k;
       for(k in f) if(f.hasOwnProperty(k) && k !== 'enviando') copia[k] = f[k];
@@ -94,6 +96,7 @@ var FugazLite = (function(){
   function leerActiva(){ return U.leerJSON(U.claveUsuario('fugact')); }
   function borrarActiva(){ U.guardarJSON(U.claveUsuario('fugact'), null); }
   function esVacia(a){
+    if(a && a.tuvo_datos) return false;
     return !a || (!txt(a.documento) && !txt(a.nombre) && !txt(a.motivo) && !txt(a.procedimiento) && !(a.insumos || []).length);
   }
 
@@ -256,8 +259,21 @@ var FugazLite = (function(){
     d.className = 'lt-btn-sec peligro lt-hc-descartar' + (sale ? '' : ' on');
   }
   // Descartar la atención abierta (aún no se registró nada en el inventario)
-  function pedirDescartarAbierta(){
-    if(!f) return;
+  function pedirDescartarAbierta(alTerminar){
+    if(!f){
+      // Pantalla sin evento: la atención guardada se descarta sin abrirla
+      var act = leerActiva();
+      if(!act) return;
+      if(esVacia(act)){ borrarActiva(); if(alTerminar) alTerminar(); return; }
+      U.pedirCodigo({
+        accion: 'descartar_fugaz', evento_id: act.evento_id, objeto_client_id: act.client_id,
+        titulo: 'Descartar atención fugaz', boton: 'Descartar', clase: 'peligro',
+        detalle: { insumos: (act.insumos || []).length, origen: 'sin_evento' },
+        texto: 'La atención fugaz' + (txt(act.nombre) ? ' de <strong>' + U.escHtml(mayus(act.nombre)) + '</strong>' : '') +
+          ' no se guarda y lo escrito se pierde.<br><br>Requiere el código del supervisor del evento.'
+      }, function(){ borrarActiva(); U.toast('Atención fugaz descartada'); if(alTerminar) alTerminar(); });
+      return;
+    }
     if(puedeSalir()){ cerrar(); return; }
     var a = f;
     U.pedirCodigo({
@@ -484,7 +500,13 @@ var FugazLite = (function(){
            } }]);
         return;
       }
-      if(U.sesionVencida(err)){ f.error = 'Tu sesión venció y la atención NO se guardó. Sal, vuelve a ingresar y regístrala de nuevo.'; redibujar(); return; }
+      if(U.sesionVencida(err)){
+        // Queda guardada como atención abierta: se retoma al volver a ingresar
+        f.error = 'Tu sesión venció: la atención NO se envió. Vuelve a ingresar y guárdala de nuevo.';
+        guardarActiva();
+        if(U.salirSesionVencida) U.salirSesionVencida(); else redibujar();
+        return;
+      }
       f.error = err.message + ' — la atención NO se guardó.';
       redibujar();
     });
@@ -651,6 +673,11 @@ var FugazLite = (function(){
     },
     mostrarInicio: function(){ if(!f && !reanudar()) renderLista(); },
     editando: function(){ return !!f; },
+    descartarActiva: function(cb){ pedirDescartarAbierta(cb); },
+    activaResumen: function(){
+      var a = (f && !f.corrigiendo) ? f : leerActiva();
+      return a ? { tipo: 'fugaz', id: a.client_id, texto: 'Atención fugaz' + (txt(a.nombre) ? ' de ' + mayus(a.nombre) : '') } : null;
+    },
     // Hay una atención fugaz abierta o guardada a medio hacer
     activa: function(){ return !!(f && !f.corrigiendo) || !!(st && st.usuario && leerActiva()); },
     eventosPendientes: function(idUsuario){

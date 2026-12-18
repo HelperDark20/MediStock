@@ -78,12 +78,21 @@ async function paraTablet(eventoIds, db) {
   return out;
 }
 
+// Solo los intentos hechos contra el servidor: los fallos sin red que la
+// tablet sube después no bloquean a quien recién se conecta
 async function fallosRecientes(eventoId, usuarioId) {
   const r = await pool.query(
     `SELECT COUNT(*)::int AS n FROM supervisor_usos
-     WHERE evento_id = $1 AND usuario_id = $2 AND resultado = 'fallido'
+     WHERE evento_id = $1 AND usuario_id = $2 AND resultado = 'fallido' AND offline = false
        AND registrado_at > NOW() - ($3 || ' minutes')::interval`, [eventoId, usuarioId, String(VENTANA_FALLOS_MIN)]);
   return r.rows[0].n;
+}
+
+// ¿Ya se registró ese uso_id? (autorizar no acepta repetidos: si no, un
+// intento repetido no quedaría anotado y no contaría para el límite)
+async function usoExiste(usoId) {
+  const r = await pool.query('SELECT 1 FROM supervisor_usos WHERE uso_id = $1', [usoId]);
+  return r.rows.length > 0;
 }
 
 // Anota un uso. uso_id lo genera la tablet: reenviar no duplica
@@ -112,5 +121,5 @@ function detalleSeguro(d) {
 module.exports = {
   ITER, MAX_FALLOS, VENTANA_FALLOS_MIN, ACCIONES, RESULTADOS,
   hashCodigo, validarFormato, nuevoHash, coincide, guardarCodigo, filaDe, paraTablet,
-  fallosRecientes, anotarUso, detalleSeguro
+  fallosRecientes, usoExiste, anotarUso, detalleSeguro
 };

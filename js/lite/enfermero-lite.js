@@ -312,6 +312,10 @@
 
   // Cierra la sesión pero conserva en la tablet los consumos pendientes
   function salirSinBorrar(msg){
+    // La HC o fugaz abierta queda guardada a nombre de quien la diligenciaba
+    // (y se retoma cuando vuelva a ingresar); no debe quedar en pantalla
+    if(st.usuario){ HCLite.salir(); FugazLite.salir(); }
+    supCerrar();
     guardar(TOKEN_KEY, null);
     st.item = null;
     pantallaLogin(msg);
@@ -339,19 +343,21 @@
     // Una historia clínica, novedad o fugaz a medio hacer no se deja: se
     // termina o se descarta (con el código del supervisor)
     var enCurso = HCLite.enCurso(st.usuario.id) + (FugazLite.activa() ? 1 : 0);
-    if(enCurso){
+    var hayPanel = !!(st.evento && st.eventos.length);
+    if(enCurso && hayPanel){
       modal('Termina la atención antes de salir',
         'Tienes <strong>' + plural(enCurso, 'atención en curso', 'atenciones en curso') + '</strong> (historia clínica, novedad o atención fugaz).' +
         '<br><br>Termínala y guárdala, o descártala con el código del supervisor, antes de salir.',
         [{ texto: 'Entendido', clase: 'primario', accion: function(){ HCLite.mostrarInicio(); FugazLite.mostrarInicio(); renderModo(); } }]);
       return;
     }
-    if(!p.consumos && !p.hc && !p.fugaces){ cerrarSesion(); return; }
+    if(!p.consumos && !p.hc && !p.fugaces && !enCurso){ cerrarSesion(); return; }
     var partes = [];
     if(p.consumos) partes.push(plural(p.consumos, 'consumo pendiente', 'consumos pendientes'));
     if(p.hcEnCurso) partes.push(plural(p.hcEnCurso, 'historia clínica en curso', 'historias clínicas en curso'));
     if(p.hcPorEnviar) partes.push(plural(p.hcPorEnviar, 'historia clínica pendiente de envío', 'historias clínicas pendientes de envío'));
     if(p.fugaces) partes.push(plural(p.fugaces, 'atención fugaz pendiente de envío', 'atenciones fugaces pendientes de envío'));
+    if(FugazLite.activa()) partes.push('una atención fugaz sin terminar');
     var botones = [
       { texto: 'Cancelar' },
       { texto: 'Salir de todos modos', clase: 'peligro', accion: cerrarSesion }
@@ -445,9 +451,16 @@
         '</div><button class="lt-btn" type="button" data-accion="sincronizar"' + (st.sincronizando ? ' disabled' : '') + '>' +
         (st.sincronizando ? 'Sincronizando…' : 'Sincronizar') + '</button>';
     }
-    if(p.hcEnCurso){
-      html += '<div class="lt-sin-evento-pend">Tienes <strong>' + plural(p.hcEnCurso, 'historia clínica en curso', 'historias clínicas en curso') +
-        '</strong> sin terminar. Para terminarlas, el administrador debe asignarte a un evento en curso.</div>';
+    var enCurso = HCLite.listaEnCurso(st.usuario.id), fa = FugazLite.activaResumen();
+    if(fa) enCurso.push(fa);
+    if(enCurso.length){
+      html += '<div class="lt-sin-evento-pend">Tienes <strong>' + plural(enCurso.length, 'atención sin terminar', 'atenciones sin terminar') +
+        '</strong>. Para terminarlas, el administrador debe asignarte a un evento en curso; si no se van a terminar, el supervisor puede descartarlas con su código.';
+      for(var e = 0; e < enCurso.length; e++){
+        html += '<div class="lt-sin-evento-item">' + escHtml(enCurso[e].texto) +
+          ' <button class="lt-btn-sec peligro" type="button" data-accion="descartar-en-curso" data-tipo="' + enCurso[e].tipo + '" data-id="' + escHtml(enCurso[e].id) + '">Descartar</button></div>';
+      }
+      html += '</div>';
     }
     html += '<button class="lt-btn" type="button" data-accion="reintentar">Volver a consultar</button>';
     estado(html);
@@ -1123,6 +1136,8 @@
   function eventoParaCodigo(){
     if(st.evento) return st.evento.id;
     var ids = HCLite.eventosPendientes(st.usuario.id).concat(FugazLite.eventosPendientes(st.usuario.id));
+    var cola = leerCola(st.usuario.id);
+    for(var i = 0; i < cola.length; i++) if(cola[i].evento_id) ids.push(cola[i].evento_id);
     return ids.length ? ids[0] : null;
   }
   function pedirSincronizar(){
@@ -1551,7 +1566,15 @@
     return null;
   }
 
-  function accionBoton(accion){
+  function descartarEnCurso(tipo, idReg){
+    function listo(){ renderModo(); if(!st.offline && !st.eventos.length) pantallaSinEvento(); }
+    if(tipo === 'fugaz') FugazLite.descartarActiva(listo);
+    else if(tipo === 'novedad') HCLite.descartarNovedad(idReg, listo);
+    else HCLite.descartar(idReg, listo);
+  }
+
+  function accionBoton(accion, b){
+    if(accion === 'descartar-en-curso'){ descartarEnCurso(b.getAttribute('data-tipo'), b.getAttribute('data-id')); return; }
     if(accion === 'recargar') window.location.reload();
     else if(accion === 'offline') entrarOffline();
     else if(accion === 'pedir-offline') pedirOffline();
@@ -1587,6 +1610,7 @@
       sincronizarTodo: function(){ pedirSincronizar(); },
       pedirCodigo: pedirCodigo, cargarEstadisticas: cargarEstadisticas,
       hcEnCurso: function(){ return HCLite.enCurso(); },
+      salirSesionVencida: function(){ salirSinBorrar(textoSesionVencida()); },
       hcEditando: function(){ return HCLite.editando(); }
     });
     on($('lt-sup-cancelar'), 'click', function(){ if(_sup && !_sup.verificando) supCerrar(); });
@@ -1617,11 +1641,11 @@
     });
     on($('lt-state'), 'click', function(e){
       var b = closestData(e.target, 'data-accion');
-      if(b) accionBoton(b.getAttribute('data-accion'));
+      if(b) accionBoton(b.getAttribute('data-accion'), b);
     });
     on($('lt-modo'), 'click', function(e){
       var b = closestData(e.target, 'data-accion');
-      if(b && !b.disabled) accionBoton(b.getAttribute('data-accion'));
+      if(b && !b.disabled) accionBoton(b.getAttribute('data-accion'), b);
     });
     on($('lt-historial'), 'click', function(e){
       var b = closestData(e.target, 'data-descartar');
